@@ -13,6 +13,7 @@ Este repo guarda solo lo propio. La base (temas, barra, menús, scripts) la inst
 | `mis-temas.lst` | Temas de HyDE que uso |
 | `logos/` | Imágenes de la terminal (fastfetch) |
 | `frases.txt` | Frases de la terminal (fastfetch) |
+| `TERMINAL.md` | Guía de Neovim y tmux |
 | `DOCUMENTACION.md` | Guía completa y recetas |
 
 ## Instalar en otra máquina
