@@ -1,32 +1,23 @@
-"Job's not finished." — Kobe Bryant
-"Rest at the end, not in the middle." — Kobe Bryant
-"It's not the destination, it's the journey." — Kobe Bryant
-"I can accept failure, but I can't accept not trying." — Michael Jordan
-"Don't count the days. Make the days count." — Muhammad Ali
-"Through every dark night, there's a bright day after that." — 2Pac
-"Keep ya head up." — 2Pac
-"Long live the rose that grew from concrete." — 2Pac
-"Reality is wrong. Dreams are for real." — 2Pac
-"Me against the world." — 2Pac
-"Still taking my time to perfect the beat." — Dr. Dre
-"You can do anything you set your mind to." — Eminem
-"The world is yours." — Nas
-"It was all a dream." — The Notorious B.I.G.
-"The marathon continues." — Nipsey Hussle
-"I will not lose." — Jay-Z
-"We gon' be alright." — Kendrick Lamar
-"Stay hungry. Stay foolish." — Steve Jobs
-"Real artists ship." — Steve Jobs
-"The journey is the reward." — Steve Jobs
-"Have the courage to follow your heart and intuition." — Steve Jobs
-"Done is better than perfect." — Mark Zuckerberg
-"Move fast and break things." — Mark Zuckerberg
-"The biggest risk is not taking any risk." — Mark Zuckerberg
-"Talk is cheap. Show me the code." — Linus Torvalds
-"Make it work, make it right, make it fast." — Kent Beck
-"Premature optimization is the root of all evil." — Donald Knuth
-"Simplicity is prerequisite for reliability." — Edsger Dijkstra
-"The best way to predict the future is to invent it." — Alan Kay
-"When in doubt, use brute force." — Ken Thompson
-"Focused, hard work is the real key to success." — John Carmack
-"Never trust a computer you can't throw out a window." — Steve Wozniak
+"Después de cada noche oscura hay un día brillante." — 2Pac
+"Mantén la cabeza en alto." — 2Pac
+"Larga vida a la rosa que creció del concreto." — 2Pac
+"La realidad está mal. Los sueños son de verdad." — 2Pac
+"Yo contra el mundo." — 2Pac
+"Todavía me tomo mi tiempo para perfeccionar el ritmo." — Dr. Dre
+"Puedes lograr todo lo que te propongas." — Eminem
+"Solo tienes una oportunidad. No la dejes pasar." — Eminem
+"No tengo miedo de defender lo que creo." — Eminem
+"El trabajo no está terminado." — Kobe Bryant
+"Descansa al final, no en el medio." — Kobe Bryant
+"El sueño no es el destino, es el camino." — Kobe Bryant
+"Todo lo negativo es una oportunidad para crecer." — Kobe Bryant
+"Hablar es fácil. Muéstrame el código." — Linus Torvalds
+"Los buenos programadores programan porque es divertido." — Linus Torvalds
+"Sigue hambriento. Sigue alocado." — Steve Jobs
+"El viaje es la recompensa." — Steve Jobs
+"Los verdaderos artistas entregan." — Steve Jobs
+"Ten el valor de seguir tu corazón y tu intuición." — Steve Jobs
+"La única forma de hacer un gran trabajo es amar lo que haces." — Steve Jobs
+"Hecho es mejor que perfecto." — Mark Zuckerberg
+"Muévete rápido y rompe cosas." — Mark Zuckerberg
+"El mayor riesgo es no correr ningún riesgo." — Mark Zuckerberg
