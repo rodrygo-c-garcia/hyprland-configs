@@ -44,7 +44,7 @@ hyprctl reload && hyprctl configerrors   # sin errores = OK
 
 - Lo que se carga después gana. Por eso lo propio pisa a HyDE y al tema.
 - La excepción es un **workflow** de HyDE: se aplica al final y puede pisar valores propios.
-- `hyprland.lua` aparece dos veces porque es la entrada y también la capa de overrides. El bloque `if not hyde then ... end` distingue los dos casos. **No borrarlo**: sin él no se carga HyDE.
+- En la sesión normal, `HYPRLAND_CONFIG` hace que Hyprland arranque directo por `hyde.lua`. Si esa variable falta, arranca por `hyprland.lua`, que carga HyDE. El bloque `if not hyde then ... end` distingue los dos casos. Su `return` evita que lo propio se ejecute dos veces. **No borrarlo**: sin él no se carga HyDE.
 
 ## Archivos de esta carpeta
 
@@ -130,6 +130,15 @@ hl.config({
 ```
 
 `Super + K` alterna entre los layouts.
+
+### Gestos del touchpad
+
+| Gesto | Acción |
+|---|---|
+| 3 dedos, izquierda / derecha | Cambiar de workspace |
+| 4 dedos, cualquier dirección | Mover el foco entre ventanas |
+
+Se definen con `hl.gesture` en `hyprland.lua`. HyDE los trae solo dentro de sus layouts, que no se cargan si no se elige uno.
 
 ### Regla para una ventana
 

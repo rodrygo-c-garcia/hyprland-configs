@@ -12,6 +12,9 @@ if not hyde then
 	end
 	handle:close()
 	dofile(entry)
+	-- HyDE has already loaded this file as the override layer. Stop here so the
+	-- settings below do not run twice (duplicated gestures and autostart).
+	return
 end
 
 -- Your Hyprland configuration. HyDE never overwrites this file.
@@ -64,6 +67,24 @@ hl.config({
 		},
 	},
 })
+
+-- 3 dedos en horizontal: cambiar de workspace
+hl.gesture({
+	fingers = 3,
+	direction = "horizontal",
+	action = "workspace",
+})
+
+-- 4 dedos en cualquier dirección: mover el foco entre ventanas
+for _, dir in ipairs({ "up", "down", "left", "right" }) do
+	hl.gesture({
+		fingers = 4,
+		direction = dir,
+		action = function()
+			hl.dispatch(hl.dsp.focus({ direction = dir }))
+		end,
+	})
+end
 
 hl.on("hyprland.start", function()
 	hl.exec_cmd("/usr/bin/kdeconnect-indicator")
