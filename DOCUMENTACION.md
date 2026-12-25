@@ -262,8 +262,8 @@ El layout activo es propio: `hyprlock/rh-sf-pro.conf`, una copia de SF Pro. Para
 
 El logo es `hyprlock/rh-logo.png` (Tux). Para cambiarlo, reemplazar esa imagen por otra cuadrada.
 
-- El selector de HyDE (`Super + Shift + U`) está desactivado en `keybinds-user.lua`. Abría una pantalla de bloqueo real por cada opción recorrida, y las teclas podían contar como contraseñas fallidas.
-- HyDE vuelve a copiar sus otros layouts en cada actualización. No molestan: sin el selector no se usan.
+- El atajo del selector de HyDE (`Super + Shift + U`) está desactivado en `keybinds-user.lua`. **El selector sigue en el menú de HyDE de Waybar, en "Select Lockscreen": no usarlo.** Abre una pantalla de bloqueo real por cada opción recorrida, y puede terminar con la cuenta bloqueada por contraseñas fallidas.
+- HyDE vuelve a copiar sus otros layouts en cada actualización. No molestan mientras no se elija otro.
 - Si se pierde la selección, poner `HYPRLOCK_LAYOUT="rh-sf-pro"` en `~/.local/state/hyde/staterc` y correr `hyde-shell hyprlock --reload`.
 - Tras 3 contraseñas fallidas, el sistema bloquea la cuenta 10 minutos, aunque después se escriba bien.
 
@@ -287,7 +287,7 @@ HyDE los inicia desde `hyde.config.start`:
 
 Propio: KDE Connect, en `hyprland.lua`.
 
-**Notificaciones:** HyDE intenta iniciar Dunst, pero el que funciona en este equipo es **SwayNC**, como servicio de usuario.
+**Notificaciones:** las maneja Dunst. SwayNC también está instalado; solo uno de los dos puede funcionar a la vez.
 
 ## Shell
 

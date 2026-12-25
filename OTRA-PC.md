@@ -12,21 +12,26 @@ Guía para un agente de código, o para seguirla a mano. La otra PC ya tiene Hyp
 ## 2. Copia de seguridad
 
 ```bash
-cp -a ~/.config/hypr ~/hypr-backup-$(date +%F)
-cp -a ~/.config/fastfetch ~/fastfetch-backup-$(date +%F)
+B=~/hypr-backup-$(date +%F-%H%M%S)
+mkdir "$B" && cp -a ~/.config/hypr ~/.config/fastfetch "$B"/ && ls "$B"
 ```
 
 ## 3. Traer el repo
 
+**Este paso pisa archivos.** Si `~/.config/hypr` ya es un repo de git, parar y preguntar: el primer comando lo comprueba y corta la cadena.
+
+Hyprland recarga solo al cambiar `hyprland.lua`, así que los monitores pueden moverse hasta completar el paso 4.
+
 ```bash
-cd ~/.config/hypr
-git init -b master
-git remote add origin git@github.com:rodrygo-c-garcia/hyprland-configs.git
-git fetch origin
-git checkout -f -B master origin/master
+cd ~/.config/hypr &&
+  test ! -e .git &&
+  git init -b master &&
+  git remote add origin https://github.com/rodrygo-c-garcia/hyprland-configs.git &&
+  git fetch origin &&
+  git checkout -f -B master origin/master
 ```
 
-Si la carpeta ya era un repo de git, parar y preguntar.
+Para subir cambios desde esta PC hace falta una clave SSH en GitHub y cambiar la dirección: `git remote set-url origin git@github.com:rodrygo-c-garcia/hyprland-configs.git`.
 
 ## 4. Adaptar lo que depende de la máquina
 
@@ -35,7 +40,14 @@ Si la carpeta ya era un repo de git, parar y preguntar.
 - **KDE Connect:** `hyprland.lua` lo inicia. Si no está instalado, quitar esa línea.
 - **Sección Hardware de `AGENTS.md`:** describe la notebook original.
 
-Estos cambios quedan solo en esta PC. Para no mezclarlos con la otra, guardarlos en una rama propia y no subirlos a `master`.
+Estos cambios son solo de esta PC. Guardarlos en una rama propia, no en `master`:
+
+```bash
+git switch -c otra-pc
+git add -A && git commit -m "chore: ajustes de esta PC"
+```
+
+Para traer después las novedades de la otra PC: `git fetch origin && git merge origin/master`.
 
 ## 5. Lo que está fuera del repo
 
@@ -63,7 +75,7 @@ systemctl --user restart hyde-Hyprland-idle.service
 - **Temas:** se conservan los de `mis-temas.lst`. De los demás, mandar a la papelera sus carpetas en `~/.config/hyde/themes/`, `~/.themes/` y `~/.local/share/themes/`. Antes, revisar que no tengan wallpapers propios y que ninguno sea el tema activo.
 - **Íconos:** solo los que no use ningún tema conservado (`$ICON_THEME` en cada `hypr.theme`).
 - **Layouts de bloqueo:** en `hyprlock/`, conservar `rh-*`, `HyDE.conf` y `theme.conf`.
-- **Archivos viejos sin uso en `~/.config/hypr`:** `hyde.conf`, `init-services.conf`, `workspaces.conf`, `userprefs.conf`, `keybindings.conf`, `windowrules.conf`, `monitors.conf` y `pyprland.toml`. Antes, pasar a Lua lo que siga haciendo falta. `pypr` lee `~/.config/pypr/config.toml`.
+- **Archivos viejos sin uso en `~/.config/hypr`:** `hyde.conf`, `init-services.conf`, `workspaces.conf`, `userprefs.conf`, `keybindings.conf`, `windowrules.conf`, `monitors.conf` y `pyprland.toml`. Antes, pasar a Lua lo que siga haciendo falta y copiar los ajustes de `pyprland.toml` a `~/.config/pypr/config.toml`, que es el que lee `pypr`.
 - **No tocar:** `hypridle.conf`, `hyprlock.conf`, `hyprsunset.conf`, `shaders/` y `themes/`.
 
 ## 7. Verificar
