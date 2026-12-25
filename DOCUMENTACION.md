@@ -55,7 +55,7 @@ hyprctl reload && hyprctl configerrors   # sin errores = OK
 | `hypridle.conf` | Tiempos de inactividad | Sí |
 | `hyprsunset.conf` | Perfiles horarios de temperatura de color. Hoy sin valores activos | Sí |
 | `hyprlock/` | Layouts de la pantalla de bloqueo | Solo agregar propios (`rh-*`) |
-| `hyprlock.conf` | Apunta al layout elegido (SF Pro) | No, se regenera |
+| `hyprlock.conf` | Apunta al layout elegido (`rh-sf-pro`) | No, se regenera |
 | `mis-temas.lst` | Temas de HyDE que se conservan | Sí |
 | `logos/` | Imágenes que aparecen al abrir la terminal | Sí |
 | `frases.txt` | Frases que aparecen al abrir la terminal | Sí |
@@ -222,7 +222,6 @@ No usar los nombres de los módulos de HyDE: `variables`, `defaults`, `env`, `ev
 | Origen de los colores (wallbash) | `Super + Shift + R` |
 | Animaciones | `Super + Shift + Y` |
 | Layout de Waybar | `Super + Alt + ↑ / ↓` |
-| Layout de bloqueo | `Super + Shift + U` |
 
 - El **tema** define colores, bordes, íconos y wallpapers. El actual es Tokyo Night.
 - **Wallbash** puede tomar la paleta del wallpaper en lugar de la del tema.
@@ -256,6 +255,15 @@ Para cambiarlos, editar el `timeout` de cada bloque `listener` y reiniciar el se
 ```bash
 systemctl --user restart hyde-Hyprland-idle.service
 ```
+
+### Pantalla de bloqueo
+
+El layout activo es propio: `hyprlock/rh-sf-pro.conf`, una copia de SF Pro. Para personalizarlo, editar ese archivo. Se aplica en el próximo bloqueo (`Super + L`).
+
+- El selector de HyDE (`Super + Shift + U`) está desactivado en `keybinds-user.lua`. Abría una pantalla de bloqueo real por cada opción recorrida, y las teclas podían contar como contraseñas fallidas.
+- HyDE vuelve a copiar sus otros layouts en cada actualización. No molestan: sin el selector no se usan.
+- Si se pierde la selección, poner `HYPRLOCK_LAYOUT="rh-sf-pro"` en `~/.local/state/hyde/staterc` y correr `hyde-shell hyprlock --reload`.
+- Tras 3 contraseñas fallidas, el sistema bloquea la cuenta 10 minutos, aunque después se escriba bien.
 
 ## Servicios al inicio
 

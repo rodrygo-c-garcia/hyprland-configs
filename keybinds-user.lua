@@ -25,3 +25,7 @@ hl.bind(MOD .. " + KP_Enter", hl.dsp.window.fullscreen(), _F)
 -- Lanza opcion de logout
 _F = {description = "[Personalizado] lanzar opción de logout"}
 hl.bind(MOD .. " + SHIFT + D", hl.dsp.exec_cmd(hyde.sh.session.logout.launcher()), _F)
+
+-- Quita el selector de layouts de bloqueo de HyDE: abre una pantalla de bloqueo
+-- por cada opción recorrida y puede dejar la cuenta bloqueada por intentos fallidos.
+hl.unbind(MOD .. " + SHIFT + U")
