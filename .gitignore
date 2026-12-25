@@ -20,5 +20,6 @@
 !/hyprlock/
 /hyprlock/*
 !/hyprlock/rh-*.conf
+!/hyprlock/rh-*.png
 
 # shaders/ trae su propio .gitignore de HyDE: agregar los propios con git add -f

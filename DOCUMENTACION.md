@@ -260,6 +260,8 @@ systemctl --user restart hyde-Hyprland-idle.service
 
 El layout activo es propio: `hyprlock/rh-sf-pro.conf`, una copia de SF Pro. Para personalizarlo, editar ese archivo. Se aplica en el próximo bloqueo (`Super + L`).
 
+El logo es `hyprlock/rh-logo.png` (Tux). Para cambiarlo, reemplazar esa imagen por otra cuadrada.
+
 - El selector de HyDE (`Super + Shift + U`) está desactivado en `keybinds-user.lua`. Abría una pantalla de bloqueo real por cada opción recorrida, y las teclas podían contar como contraseñas fallidas.
 - HyDE vuelve a copiar sus otros layouts en cada actualización. No molestan: sin el selector no se usan.
 - Si se pierde la selección, poner `HYPRLOCK_LAYOUT="rh-sf-pro"` en `~/.local/state/hyde/staterc` y correr `hyde-shell hyprlock --reload`.
