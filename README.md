@@ -11,6 +11,7 @@ Este repo guarda solo lo propio. La base (temas, barra, menús, scripts) la inst
 | `hypridle.conf` | Tiempos de inactividad |
 | `hyprsunset.conf` | Temperatura de color |
 | `mis-temas.lst` | Temas de HyDE que uso |
+| `logos/` | Imágenes de la terminal (fastfetch) |
 | `DOCUMENTACION.md` | Guía completa y recetas |
 
 ## Instalar en otra máquina

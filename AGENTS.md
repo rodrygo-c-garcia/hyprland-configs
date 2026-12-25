@@ -2,7 +2,7 @@
 
 Personalización sobre **HyDE**: HyDE aporta la base (temas, barra, menús, atajos, servicios) y acá se guardan solo las diferencias.
 
-- **Stack**: Hyprland 0.57 + HyDE (config en **Lua**) + Zsh + Starship + NVIDIA
+- **Stack**: Hyprland 0.57 + HyDE (config en **Lua**) + Zsh + Starship + AMD
 - **Guía completa**: `DOCUMENTACION.md`
 
 > La config es Lua. Los `.conf` antiguos de Hyprland (`hyprland.conf`, `userprefs.conf`, `keybindings.conf`, `windowrules.conf`, `monitors.conf`, `hyde.conf`, `init-services.conf`, `workspaces.conf`) ya no se cargan. No crearlos ni sugerirlos.
@@ -28,6 +28,7 @@ No borrar el bloque `if not hyde then ... end` de `hyprland.lua`: es el que carg
 | ✅ `hypridle.conf` | Tiempos de inactividad |
 | ✅ `hyprsunset.conf` | Perfiles horarios de temperatura de color (hoy sin valores activos) |
 | ✅ `mis-temas.lst` | Temas que se conservan. Sin comentarios ni líneas vacías |
+| ✅ `logos/` | Imágenes que muestra fastfetch al abrir la terminal |
 | ✅ `~/.config/pypr/config.toml` | Terminal desplegable |
 | ✅ `~/.config/hyde/config.toml` | Overrides de HyDE (hoy vacío) |
 | 🟡 `hyprlock/` | Layouts de bloqueo. Cada update los reemplaza; los propios llevan prefijo `rh-` |
@@ -67,7 +68,7 @@ Siempre con `./install.sh -r -m`. Sin `-m` vuelven los temas borrados. Pasos com
 
 ## Hardware
 
-- **GPU**: NVIDIA. HyDE detecta el driver y define las variables en su `env.lua`.
+- **GPU**: AMD Barcelo integrada (`amdgpu`). No hay NVIDIA.
 - **eDP-1** (notebook): 1920x1080@60, posición `1920x0`, configurado en `hyprland.lua`.
 - **HDMI-A-1** (externo): sin configurar. Hyprland lo ubica en `3840x0` a 60 Hz; soporta 74.97 Hz.
 
