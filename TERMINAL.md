@@ -1,6 +1,8 @@
 # Trabajar desde la terminal
 
-Neovim y tmux para NestJS y Angular, con la base de [Gentleman.Dots](https://github.com/Gentleman-Programming/Gentleman.Dots). HyDE sigue a cargo de kitty y zsh.
+**¿Primera vez? Empezar por [`TUTORIAL.md`](TUTORIAL.md).**
+
+Neovim y tmux para NestJS, Angular y Java, con la base de [Gentleman.Dots](https://github.com/Gentleman-Programming/Gentleman.Dots). HyDE sigue a cargo de kitty y zsh.
 
 **No correr el instalador `gentleman-dots`.** Reemplaza `kitty.conf`, cambia la consola predeterminada y actualiza todo el sistema. El programa sirve para el entrenador de Vim (*Vim Mastery Trainer*).
 
@@ -23,6 +25,7 @@ Abre tres ventanas: **1 editor** (Neovim), **2 servidor** (consola libre) y **3 
 | `v` / `d` | Dividir al costado / abajo |
 | `c` | Ventana nueva |
 | `q` | Salir sin cerrar nada. `rh-dev` vuelve a entrar |
+| `f` | Saltar a otro proyecto |
 | `s` | Lista de proyectos abiertos |
 | `z` | Agrandar el panel, y volver |
 | `Espacio` | Menú con todas las opciones |
@@ -53,6 +56,15 @@ Sin `Ctrl+a`: `Alt+g` abre una consola flotante. El mouse funciona.
 Al guardar, formatea con Prettier si el proyecto lo tiene configurado.
 
 **Depurar NestJS:** correr `npm run start:debug` en la ventana 2, poner el punto con `Espacio d b`, apretar `Espacio d c` y elegir "NestJS: conectar al puerto 9229".
+
+## Java y Spring Boot
+
+Funciona con Maven y Gradle, incluido Lombok. Cada proyecto usa el JDK de SDKMAN que pide su configuración. Al abrir un archivo tarda unos segundos en estar listo.
+
+- **No formatea al guardar**, para no pelear con el estilo de IntelliJ. A mano: `Espacio c f`.
+- **Tests:** `Espacio t r` y `Espacio t t`. Los que dependen de opciones del `pom.xml` (como `argLine`) hay que correrlos con `mvn test`.
+- **Depurar Spring Boot:** correr `mvn spring-boot:run -Dspring-boot.run.jvmArguments="-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5005"`, apretar `Espacio d c` y elegir "Debug (Attach) - Remote".
+- **Servidor de Java (jdtls):** está en `~/.local/share/jdtls`, fuera de Mason, que apunta a versiones ya borradas. Se actualiza bajando la nueva y cambiando el enlace `current`.
 
 ## Archivos
 

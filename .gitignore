@@ -9,6 +9,7 @@
 !/DOCUMENTACION.md
 !/OTRA-PC.md
 !/TERMINAL.md
+!/TUTORIAL.md
 
 # Config propia: cualquier .lua de esta carpeta (HyDE los marca "preserve" o no los conoce)
 !/*.lua
