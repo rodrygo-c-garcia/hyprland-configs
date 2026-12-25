@@ -58,6 +58,7 @@ hyprctl reload && hyprctl configerrors   # sin errores = OK
 | `hyprlock.conf` | Apunta al layout elegido (SF Pro) | No, se regenera |
 | `mis-temas.lst` | Temas de HyDE que se conservan | Sí |
 | `logos/` | Imágenes que aparecen al abrir la terminal | Sí |
+| `frases.txt` | Frases que aparecen al abrir la terminal | Sí |
 | `shaders/` | Filtros de pantalla que ofrece HyDE | Solo agregar propios (`rh-*`) |
 | `themes/colors.conf` | Paleta del wallpaper, la usa hyprlock | No, se regenera |
 | `.atl/`, `.engram`, `.pi/`, `odd/` | Datos de los agentes de código | No es de Hyprland |
@@ -359,7 +360,7 @@ Los temas que se conservan están en `mis-temas.lst`. Para descargar su última 
 - **Quitar un tema:** elegir otro si está en uso, borrar su línea y eliminar sus carpetas en `~/.config/hyde/themes/`, `~/.themes/` y `~/.local/share/themes/`.
 - No comentar líneas con `#`: el script las lee igual. Tampoco dejar líneas vacías.
 
-### Imagen al abrir la terminal
+### Imagen y frase al abrir la terminal
 
 La muestra **fastfetch**, no kitty. Al abrir la terminal, `~/.config/zsh/user.zsh` ejecuta `fastfetch`, que elige al azar una imagen de `~/.config/hypr/logos/`.
 
@@ -367,10 +368,13 @@ La muestra **fastfetch**, no kitty. Al abrir la terminal, `~/.config/zsh/user.zs
 - **Usar siempre la misma:** dejar una sola.
 - **Cambiar el tamaño:** `height`, en `~/.config/fastfetch/config.jsonc`.
 
-HyDE marca `~/.config/fastfetch` como `preserve`, así que no pisa ese archivo. Si se instala en otra máquina, o si vuelven las imágenes de HyDE, la línea `source` de `config.jsonc` debe quedar así:
+La frase sale al azar de `~/.config/hypr/frases.txt`, una por línea. Conviene que no pasen de 60 caracteres. HyDE usaba `hyprctl splash`, las frases propias de Hyprland, que cambian en Navidad y Año Nuevo.
+
+HyDE marca `~/.config/fastfetch` como `preserve`, así que no pisa ese archivo. Si se instala en otra máquina, o si vuelven las imágenes de HyDE, estas dos líneas de `config.jsonc` deben quedar así:
 
 ```json
 "source": "\"$(find $HOME/.config/hypr/logos -type f | shuf -n 1)\"",
+"text": "grep . $HOME/.config/hypr/frases.txt | shuf -n 1"
 ```
 
 ## Problemas comunes

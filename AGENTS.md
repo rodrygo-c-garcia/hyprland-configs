@@ -29,6 +29,7 @@ No borrar el bloque `if not hyde then ... end` de `hyprland.lua`: es el que carg
 | ✅ `hyprsunset.conf` | Perfiles horarios de temperatura de color (hoy sin valores activos) |
 | ✅ `mis-temas.lst` | Temas que se conservan. Sin comentarios ni líneas vacías |
 | ✅ `logos/` | Imágenes que muestra fastfetch al abrir la terminal |
+| ✅ `frases.txt` | Frases que muestra fastfetch, una por línea |
 | ✅ `~/.config/pypr/config.toml` | Terminal desplegable |
 | ✅ `~/.config/hyde/config.toml` | Overrides de HyDE (hoy vacío) |
 | 🟡 `hyprlock/` | Layouts de bloqueo. Cada update los reemplaza; los propios llevan prefijo `rh-` |
