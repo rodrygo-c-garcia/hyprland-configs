@@ -10,6 +10,7 @@ Este repo guarda solo lo propio. La base (temas, barra, menús, scripts) la inst
 | `keybinds-user.lua` | Atajos propios |
 | `hypridle.conf` | Tiempos de inactividad |
 | `hyprsunset.conf` | Temperatura de color |
+| `mis-temas.lst` | Temas de HyDE que uso |
 | `DOCUMENTACION.md` | Guía completa y recetas |
 
 ## Instalar en otra máquina

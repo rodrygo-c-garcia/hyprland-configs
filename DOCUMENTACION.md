@@ -56,6 +56,7 @@ hyprctl reload && hyprctl configerrors   # sin errores = OK
 | `hyprsunset.conf` | Perfiles horarios de temperatura de color. Hoy sin valores activos | Sí |
 | `hyprlock/` | Layouts de la pantalla de bloqueo | Solo agregar propios (`rh-*`) |
 | `hyprlock.conf` | Apunta al layout elegido (SF Pro) | No, se regenera |
+| `mis-temas.lst` | Temas de HyDE que se conservan | Sí |
 | `shaders/` | Filtros de pantalla que ofrece HyDE | Solo agregar propios (`rh-*`) |
 | `themes/colors.conf` | Paleta del wallpaper, la usa hyprlock | No, se regenera |
 | `.atl/`, `.engram`, `.pi/`, `odd/` | Datos de los agentes de código | No es de Hyprland |
@@ -318,16 +319,44 @@ git push
 ### Actualizar HyDE
 
 1. Commitear lo pendiente, para que `git status` quede limpio.
-2. Actualizar HyDE.
-3. Correr `git status`. Lo normal es que no haya cambios.
-4. Si algo cambió, revisarlo con `git diff`. Para volver a la versión propia: `git restore <archivo>`.
-5. Correr `hyprctl reload && hyprctl configerrors`.
+2. Traer la versión nueva y aplicarla **sin temas**:
 
-`preserve` tiene un costo: tampoco llegan las correcciones de HyDE a esos archivos. Conviene compararlos después de actualizar:
+   ```bash
+   cd ~/Descargas/HyDE
+   git pull
+   cd Scripts
+   ./install.sh -r -m
+   ```
+
+   `-r` actualiza la configuración. `-m` evita que vuelvan los temas borrados: **sin `-m`, HyDE los descarga todos otra vez**.
+3. Comprobar que todo siga bien:
+
+   ```bash
+   cd ~/.config/hypr
+   git status                                # lo normal es que no haya cambios
+   hyprctl reload && hyprctl configerrors    # sin errores = OK
+   ```
+
+4. Si algún archivo propio cambió, revisarlo con `git diff`. Para volver a la versión propia: `git restore <archivo>`.
+5. Ver si HyDE corrigió algo en los archivos que no toca (`preserve`), porque esas correcciones no llegan solas:
+
+   ```bash
+   diff ~/.config/hypr/hypridle.conf ~/Descargas/HyDE/Configs/.config/hypr/hypridle.conf
+   ```
+
+6. Cerrar sesión y volver a entrar, para reiniciar los servicios.
+
+### Actualizar los temas
+
+Los temas que se conservan están en `mis-temas.lst`. Para descargar su última versión:
 
 ```bash
-diff ~/.config/hypr/hypridle.conf ~/Descargas/HyDE/Configs/.config/hypr/hypridle.conf
+~/Descargas/HyDE/Scripts/restore_thm.sh ~/.config/hypr/mis-temas.lst
 ```
+
+- **Agregar un tema:** copiar su línea desde `~/Descargas/HyDE/Scripts/themepatcher.lst` y correr el comando anterior.
+- **Quitar un tema:** elegir otro si está en uso, borrar su línea y eliminar sus carpetas en `~/.config/hyde/themes/`, `~/.themes/` y `~/.local/share/themes/`.
+- No comentar líneas con `#`: el script las lee igual. Tampoco dejar líneas vacías.
 
 ## Problemas comunes
 

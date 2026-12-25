@@ -12,6 +12,7 @@
 !/*.lua
 !/hypridle.conf
 !/hyprsunset.conf
+!/mis-temas.lst
 
 # Layouts de bloqueo propios: usar el prefijo rh-
 !/hyprlock/

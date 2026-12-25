@@ -27,6 +27,7 @@ No borrar el bloque `if not hyde then ... end` de `hyprland.lua`: es el que carg
 | ✅ `keybinds-user.lua` | Atajos propios |
 | ✅ `hypridle.conf` | Tiempos de inactividad |
 | ✅ `hyprsunset.conf` | Perfiles horarios de temperatura de color (hoy sin valores activos) |
+| ✅ `mis-temas.lst` | Temas que se conservan. Sin comentarios ni líneas vacías |
 | ✅ `~/.config/pypr/config.toml` | Terminal desplegable |
 | ✅ `~/.config/hyde/config.toml` | Overrides de HyDE (hoy vacío) |
 | 🟡 `hyprlock/` | Layouts de bloqueo. Cada update los reemplaza; los propios llevan prefijo `rh-` |
@@ -59,6 +60,10 @@ El autostart (`hl.on("hyprland.start", ...)`) solo corre al iniciar sesión, no 
 - Repo público `rodrygo-c-garcia/hyprland-configs`, rama `master`. Conventional commits. Nunca commitear secretos.
 - `.gitignore` funciona como lista de permitidos: se versiona solo lo propio. No agregar archivos que HyDE marca `sync` o que genera.
 - Layouts de `hyprlock/` y `shaders/` propios: prefijo `rh-`.
+
+## Actualizar HyDE
+
+Siempre con `./install.sh -r -m`. Sin `-m` vuelven los temas borrados. Pasos completos en `DOCUMENTACION.md`.
 
 ## Hardware
 
