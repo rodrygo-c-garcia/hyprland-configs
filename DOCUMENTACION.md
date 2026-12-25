@@ -237,6 +237,8 @@ Valores de `hypridle.conf`, en segundos sin actividad:
 | 300 | Apaga la pantalla |
 | 500 | Suspende |
 
+Además, siempre bloquea antes de suspender, también si se suspende a mano. Con el modo café activo no se cumple ningún tiempo.
+
 Para cambiarlos, editar el `timeout` de cada bloque `listener` y reiniciar el servicio:
 
 ```bash
