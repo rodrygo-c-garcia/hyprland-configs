@@ -1,0 +1,400 @@
+# Guía de configuración: Hyprland + HyDE
+
+Cómo está armada esta configuración y cómo personalizarla.
+
+- [Lo esencial](#lo-esencial)
+- [Cómo se carga](#cómo-se-carga)
+- [Archivos de esta carpeta](#archivos-de-esta-carpeta)
+- [Recetas](#recetas)
+- [Temas y apariencia](#temas-y-apariencia)
+- [Inactividad y bloqueo](#inactividad-y-bloqueo)
+- [Servicios al inicio](#servicios-al-inicio)
+- [Shell](#shell)
+- [Git y actualizaciones de HyDE](#git-y-actualizaciones-de-hyde)
+- [Problemas comunes](#problemas-comunes)
+- [Atajos](#atajos)
+
+## Lo esencial
+
+- **Hyprland** es el compositor: ventanas, monitores, teclado y animaciones.
+- **HyDE** es una capa de configuración y scripts encima: barra, menús, temas, atajos y servicios.
+- **Lo propio** son las diferencias, y se escriben en dos archivos:
+  - `hyprland.lua`: todo menos los atajos.
+  - `keybinds-user.lua`: los atajos.
+
+La configuración es **Lua**. Los `.conf` antiguos de Hyprland ya no se cargan.
+
+Para aplicar y verificar cualquier cambio:
+
+```bash
+hyprctl reload && hyprctl configerrors   # sin errores = OK
+```
+
+## Cómo se carga
+
+```
+~/.config/hypr/hyprland.lua
+  └─ ~/.local/share/hypr/hyde.lua
+       1. variables, valores por defecto, reglas de ventana, entorno, atajos
+       2. colores, tema, config.toml, animaciones, blur, shaders, layouts
+       3. eventos y autostart
+       4. ~/.config/hypr/hyprland.lua  →  keybinds-user.lua
+       5. workflow activo, si hay uno
+```
+
+- Lo que se carga después gana. Por eso lo propio pisa a HyDE y al tema.
+- La excepción es un **workflow** de HyDE: se aplica al final y puede pisar valores propios.
+- `hyprland.lua` aparece dos veces porque es la entrada y también la capa de overrides. El bloque `if not hyde then ... end` distingue los dos casos. **No borrarlo**: sin él no se carga HyDE.
+
+## Archivos de esta carpeta
+
+| Archivo | Qué es | ¿Editar? |
+|---|---|---|
+| `hyprland.lua` | Configuración propia | Sí |
+| `keybinds-user.lua` | Atajos propios | Sí |
+| `hypridle.conf` | Tiempos de inactividad | Sí |
+| `hyprsunset.conf` | Perfiles horarios de temperatura de color. Hoy sin valores activos | Sí |
+| `hyprlock/` | Layouts de la pantalla de bloqueo | Solo agregar propios (`rh-*`) |
+| `hyprlock.conf` | Apunta al layout elegido (SF Pro) | No, se regenera |
+| `shaders/` | Filtros de pantalla que ofrece HyDE | Solo agregar propios (`rh-*`) |
+| `themes/colors.conf` | Paleta del wallpaper, la usa hyprlock | No, se regenera |
+| `.atl/`, `.engram`, `.pi/`, `odd/` | Datos de los agentes de código | No es de Hyprland |
+
+Fuera de esta carpeta:
+
+| Ruta | Qué es | ¿Editar? |
+|---|---|---|
+| `~/.config/pypr/config.toml` | Terminal desplegable | Sí |
+| `~/.config/hyde/config.toml` | Overrides de HyDE. Hoy vacío | Sí |
+| `~/.local/share/hypr/lua/` | Configuración de HyDE. Sirve como referencia de sintaxis | No, cada update la pisa |
+| `~/.local/state/hyde/` | Tema y colores generados | No |
+
+## Recetas
+
+Van en `hyprland.lua`, salvo que se indique otra cosa.
+
+### Agregar un atajo
+
+En `keybinds-user.lua`:
+
+```lua
+hl.bind(MOD .. " + F1", hl.dsp.exec_cmd("brave"), {
+	description = "[Personalizado] abrir Brave",
+})
+```
+
+`MOD` es `SUPER`. La descripción aparece en la ayuda (`Super + /`).
+
+### Reemplazar un atajo de HyDE
+
+1. Buscar el atajo en `~/.local/share/hypr/lua/key_binds.lua`.
+2. Volver a definir la misma combinación en `keybinds-user.lua`.
+3. Copiar todos sus flags (`locked`, `release`, `repeating`...).
+
+Si los flags no coinciden, se ejecutan los dos. `description` no cuenta como flag.
+
+### Cambiar las apps por defecto
+
+```lua
+hyde.config.app.browser = "brave"     -- Super + B
+hyde.config.app.editor = "code"       -- Super + C
+hyde.config.app.explorer = "dolphin"  -- Super + E
+hyde.config.app.terminal = "kitty"    -- Super + T
+```
+
+### Cambiar espacios, bordes, esquinas y blur
+
+```lua
+hl.config({
+	general = { gaps_in = 5, gaps_out = 12, border_size = 3 },
+	decoration = {
+		rounding = 14,
+		blur = { enabled = false },
+	},
+})
+```
+
+Pisa los valores de cualquier tema. Con Tokyo Night, los actuales son: gaps 3 y 8, borde 2, esquinas 10 y blur activo.
+
+### Teclado y touchpad
+
+Agregar al bloque `input` que ya existe:
+
+```lua
+hl.config({
+	input = {
+		kb_layout = "us,es",
+		touchpad = { natural_scroll = true },
+	},
+})
+```
+
+`Super + K` alterna entre los layouts.
+
+### Regla para una ventana
+
+Primero, la clase de la ventana:
+
+```bash
+hyprctl clients | grep class
+```
+
+Después, la regla:
+
+```lua
+hl.window_rule({
+	name = "calculadora-flotante",
+	match = { class = "^(org.kde.kcalc)$" },
+	float = true,
+})
+```
+
+Hay más ejemplos en `~/.local/share/hypr/lua/window_rules.lua`.
+
+### Monitores
+
+```lua
+hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@75", position = "3840x0", scale = 1 })
+```
+
+| Monitor | Estado actual |
+|---|---|
+| `eDP-1` (notebook) | 1920x1080 a 60 Hz en `1920x0`, configurado en `hyprland.lua` |
+| `HDMI-A-1` (externo) | Sin configurar: Hyprland lo ubica en `3840x0` a 60 Hz. Soporta 74.97 Hz |
+
+`hyprctl monitors` muestra los monitores conectados y sus modos.
+
+### Fijar un workspace a un monitor
+
+```lua
+hl.workspace_rule({ workspace = "1", monitor = "eDP-1" })
+```
+
+### Iniciar un programa con la sesión
+
+Agregarlo al bloque que ya existe:
+
+```lua
+hl.on("hyprland.start", function()
+	hl.exec_cmd("/usr/bin/kdeconnect-indicator")
+	hl.exec_cmd("mi-programa")
+end)
+```
+
+Corre al iniciar sesión, no con `hyprctl reload`.
+
+### Desactivar o cambiar un servicio de HyDE
+
+```lua
+hyde.config.start.applet_bluetooth = ""   -- vacío = no se inicia
+```
+
+Los nombres están en [Servicios al inicio](#servicios-al-inicio).
+
+### Separar la configuración en más archivos
+
+Crear, por ejemplo, `~/.config/hypr/mis-reglas.lua` y cargarlo desde `hyprland.lua`:
+
+```lua
+require("mis-reglas")
+```
+
+No usar los nombres de los módulos de HyDE: `variables`, `defaults`, `env`, `events`, `key_binds`, `window_rules`, `layer_rules`, `dynamic`, `start_up`.
+
+## Temas y apariencia
+
+| Qué cambiar | Atajo |
+|---|---|
+| Tema | `Super + Shift + T` |
+| Wallpaper | `Super + Shift + W` |
+| Origen de los colores (wallbash) | `Super + Shift + R` |
+| Animaciones | `Super + Shift + Y` |
+| Layout de Waybar | `Super + Alt + ↑ / ↓` |
+| Layout de bloqueo | `Super + Shift + U` |
+
+- El **tema** define colores, bordes, íconos y wallpapers. El actual es Tokyo Night.
+- **Wallbash** puede tomar la paleta del wallpaper en lugar de la del tema.
+- Para fijar un valor sin importar el tema, escribirlo en `hyprland.lua`.
+
+### Temperatura de color
+
+| Atajo | Temperatura |
+|---|---|
+| `Super + KP_Add` | 6500 K, neutra |
+| `Super + KP_Multiply` | 4200 K, cálida |
+| `Super + KP_Subtract` | 2700 K, muy cálida |
+
+La aplica `hyprsunset`.
+
+## Inactividad y bloqueo
+
+Valores de `hypridle.conf`, en segundos sin actividad:
+
+| Tiempo | Acción |
+|---|---|
+| 60 | Baja el brillo al 1% |
+| 120 | Bloquea la sesión |
+| 300 | Apaga la pantalla |
+| 500 | Suspende |
+
+Para cambiarlos, editar el `timeout` de cada bloque `listener` y reiniciar el servicio:
+
+```bash
+systemctl --user restart hyde-Hyprland-idle.service
+```
+
+## Servicios al inicio
+
+HyDE los inicia desde `hyde.config.start`:
+
+| Nombre | Qué inicia |
+|---|---|
+| `bar` | Waybar |
+| `wallpaper` | Wallpaper |
+| `notifications` | Dunst |
+| `idle_daemon` | hypridle |
+| `blue_light_filter_daemon` | hyprsunset |
+| `text_clipboard`, `image_clipboard`, `clipboard_persist` | Historial del portapapeles |
+| `applet_network_manager`, `applet_bluetooth`, `applet_removable_media` | Íconos de red, Bluetooth y discos |
+| `battery_notify` | Avisos de batería |
+| `auth_dialogue` | Diálogo de contraseña de administrador |
+| `hyde_config` | Vigila `config.toml` |
+| `dbus_share_picker`, `systemd_share_picker`, `xdg_portal_reset` | Integración con el sistema. No tocar |
+
+Propio: KDE Connect, en `hyprland.lua`.
+
+**Notificaciones:** HyDE intenta iniciar Dunst, pero el que funciona en este equipo es **SwayNC**, como servicio de usuario.
+
+## Shell
+
+`~/.zshenv` define `ZDOTDIR=~/.config/zsh`. No se usa `~/.zshrc`.
+
+| Archivo | Para qué |
+|---|---|
+| `~/.config/zsh/user.zsh` | PATH, variables y herramientas. SDKMAN debe quedar al final |
+| `~/.config/zsh/.zshrc` | Alias que deban ganar sobre los de los plugins |
+| `~/.config/zsh/conf.d/hyde/` | Archivos de HyDE. No editar |
+| `~/.config/starship/starship.toml` | Prompt |
+
+Powerlevel10k no se usa mientras Starship esté instalado.
+
+## Git y actualizaciones de HyDE
+
+Repo: `git@github.com:rodrygo-c-garcia/hyprland-configs.git`, rama `master`. Es **público**: no guardar tokens ni datos privados.
+
+Se versiona solo lo propio. HyDE declara qué hace con cada archivo en `Scripts/dots/*.toml` de su repo:
+
+| Acción | Qué hace al actualizar | Archivos | ¿En git? |
+|---|---|---|---|
+| `preserve` | No lo toca si ya existe | `hyprland.lua`, `hypridle.conf`, `hyprsunset.conf` | Sí |
+| (no lo conoce) | Nada | `keybinds-user.lua` y otros `.lua` propios | Sí |
+| `sync` | Lo reemplaza | `shaders/`, `hyprlock/`, `~/.local/share/hypr/` | No |
+| Generado | Cambia con el tema o el layout | `hyprlock.conf`, `hyprlock/theme.conf`, `themes/colors.conf` | No |
+
+El `.gitignore` ignora todo y habilita archivo por archivo. Los `.lua` nuevos entran solos.
+
+Para un layout de bloqueo o un shader propio, copiar el original con el prefijo `rh-` (`hyprlock/rh-mio.conf`, `shaders/rh-mio.frag`). No editar el de HyDE. Los shaders necesitan `git add -f shaders/rh-mio.frag`, porque HyDE ignora toda esa carpeta.
+
+### Guardar un cambio
+
+```bash
+cd ~/.config/hypr
+hyprctl reload && hyprctl configerrors
+git add -A && git commit -m "feat: descripción del cambio"
+git push
+```
+
+### Actualizar HyDE
+
+1. Commitear lo pendiente, para que `git status` quede limpio.
+2. Actualizar HyDE.
+3. Correr `git status`. Lo normal es que no haya cambios.
+4. Si algo cambió, revisarlo con `git diff`. Para volver a la versión propia: `git restore <archivo>`.
+5. Correr `hyprctl reload && hyprctl configerrors`.
+
+`preserve` tiene un costo: tampoco llegan las correcciones de HyDE a esos archivos. Conviene compararlos después de actualizar:
+
+```bash
+diff ~/.config/hypr/hypridle.conf ~/Descargas/HyDE/Configs/.config/hypr/hypridle.conf
+```
+
+## Problemas comunes
+
+**Un cambio no se aplica.** Correr `hyprctl reload && hyprctl configerrors`. Si no hay errores, revisar si hay un workflow activo: existe `~/.local/state/hyde/lua_state/workflows.lua`.
+
+**Un atajo ejecuta dos cosas.** Los flags no coinciden con los de HyDE. Ver [Reemplazar un atajo de HyDE](#reemplazar-un-atajo-de-hyde).
+
+**La sesión arranca vacía.** Revisar que el bloque `if not hyde then` siga al principio de `hyprland.lua`.
+
+**Probar un archivo sin aplicarlo:**
+
+```bash
+Hyprland --verify-config -c /ruta/al/archivo.lua
+```
+
+## Atajos
+
+`Super + /` muestra la lista completa y actualizada.
+
+### Propios
+
+| Atajo | Acción |
+|---|---|
+| `Super + Enter` | Pantalla completa (también con el Enter numérico) |
+| `Super + Shift + D` | Menú de logout |
+| `Super + KP_Add / KP_Multiply / KP_Subtract` | Temperatura de color |
+
+### Apps y menús
+
+| Atajo | Acción |
+|---|---|
+| `Super + T / E / B / C` | Terminal / archivos / navegador / editor |
+| `Super + Alt + T` | Terminal desplegable |
+| `Super + A` | Buscar aplicaciones |
+| `Super + Tab` | Buscar ventanas abiertas |
+| `Super + Shift + E` | Buscar archivos |
+| `Super + V` | Portapapeles |
+| `Super + ,` / `Super + .` | Emojis / símbolos |
+| `Super + Shift + K` | Calculadora |
+| `Super + Shift + /` | Buscar en la web |
+| `Ctrl + Shift + Esc` | Monitor del sistema |
+
+### Ventanas
+
+| Atajo | Acción |
+|---|---|
+| `Super + Q` | Cerrar |
+| `Super + W` | Alternar flotante |
+| `Super + J` | Cambiar la dirección de la división |
+| `Super + G` | Agrupar |
+| `Super + Shift + F` | Fijar en todos los workspaces |
+| `Super + flechas` | Mover el foco |
+| `Super + Shift + flechas` | Redimensionar |
+| `Super + Ctrl + Shift + flechas` | Mover la ventana |
+| `Super + clic izquierdo / derecho` | Arrastrar / redimensionar |
+
+### Workspaces
+
+| Atajo | Acción |
+|---|---|
+| `Super + 1..0` | Ir al workspace 1 a 10 |
+| `Super + teclado numérico` | Ir al workspace 11 a 20 |
+| `Super + Shift + número` | Mover la ventana y seguirla |
+| `Super + Alt + 1..0` | Mover la ventana sin seguirla |
+| `Super + Ctrl + ← / →` | Workspace anterior / siguiente |
+| `Super + S` | Mostrar el scratchpad |
+| `Super + Shift + S` | Mandar la ventana al scratchpad |
+
+### Sistema
+
+| Atajo | Acción |
+|---|---|
+| `Super + L` | Bloquear |
+| `Ctrl + Alt + Supr` | Menú de logout |
+| `Super + K` | Cambiar el layout del teclado |
+| `Super + P` | Capturar una zona |
+| `Super + Alt + P` / `Impr Pant` | Capturar el monitor / todos |
+| `Super + Ctrl + S` | Leer texto de la pantalla (OCR) |
+| `Super + Shift + P` | Selector de color |
+| `Super + Alt + G` | Modo juego |
+| `Super + Ctrl + B` | Ocultar Waybar |

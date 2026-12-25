@@ -1,0 +1,27 @@
+-- Personal keybinds, loaded from hyprland.lua with require("keybinds-user").
+-- This file lives in ~/.config/hypr/, outside HyDE's managed tree, so updates
+-- never overwrite it. It loads after HyDE's own binds, so same-combo binds here
+-- take precedence (dedup is already enabled by key_binds.lua).
+
+local MOD = hyde.config.modifiers.main
+local _F
+
+-- ===================== PERSONALIZADO =====================
+
+-- # Brillo (temperatura de color via wl-gammarelay)
+_F = {description = "[Personalizado|Brillo] temperatura de color neutral 6500K", locked = true}
+hl.bind(MOD .. " + KP_Add", hl.dsp.exec_cmd("hyprctl hyprsunset temperature 6500"), _F)
+_F = {description = "[Personalizado|Brillo] temperatura de color cálida 4200K", locked = true}
+hl.bind(MOD .. " + KP_Multiply", hl.dsp.exec_cmd("hyprctl hyprsunset temperature 4200"), _F)
+_F = {description = "[Personalizado|Brillo] temperatura de color cálida 2700K", locked = true}
+hl.bind(MOD .. " + KP_Subtract", hl.dsp.exec_cmd("hyprctl hyprsunset temperature 2700"), _F)
+
+-- Pantalla completa de un app
+_F = {description = "[Window Management] toggle fullscreen en ventana enfocada"}
+hl.bind(MOD .. " + Return", hl.dsp.window.fullscreen(), _F)
+_F = {description = "[Window Management] toggle fullscreen (teclado numérico)"}
+hl.bind(MOD .. " + KP_Enter", hl.dsp.window.fullscreen(), _F)
+
+-- Lanza opcion de logout
+_F = {description = "[Personalizado] lanzar opción de logout"}
+hl.bind(MOD .. " + SHIFT + D", hl.dsp.exec_cmd(hyde.sh.session.logout.launcher()), _F)

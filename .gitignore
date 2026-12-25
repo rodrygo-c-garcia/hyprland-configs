@@ -1,1 +1,21 @@
-themes/
+# Solo se versiona lo propio: se ignora todo y se habilita archivo por archivo.
+# Lo demás lo instala o lo genera HyDE.
+/*
+
+!/.gitignore
+!/README.md
+!/LICENSE
+!/AGENTS.md
+!/DOCUMENTACION.md
+
+# Config propia: cualquier .lua de esta carpeta (HyDE los marca "preserve" o no los conoce)
+!/*.lua
+!/hypridle.conf
+!/hyprsunset.conf
+
+# Layouts de bloqueo propios: usar el prefijo rh-
+!/hyprlock/
+/hyprlock/*
+!/hyprlock/rh-*.conf
+
+# shaders/ trae su propio .gitignore de HyDE: agregar los propios con git add -f
