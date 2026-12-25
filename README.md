@@ -17,21 +17,6 @@ Este repo guarda solo lo propio. La base (temas, barra, menús, scripts) la inst
 
 ## Instalar en otra máquina
 
-1. Instalar HyDE e iniciar sesión una vez.
-2. Traer esta configuración:
-
-   ```bash
-   cd ~/.config/hypr
-   git init -b master
-   git remote add origin git@github.com:rodrygo-c-garcia/hyprland-configs.git
-   git fetch origin
-   git checkout -f -B master origin/master   # pisa los archivos versionados
-   ```
-
-3. Revisar los monitores en `hyprland.lua` y aplicar:
-
-   ```bash
-   hyprctl reload && hyprctl configerrors
-   ```
+Seguir [`OTRA-PC.md`](OTRA-PC.md). Incluye los pasos que quedan fuera de este repo.
 
 La configuración de 2024, anterior a HyDE, sigue en el historial de git.

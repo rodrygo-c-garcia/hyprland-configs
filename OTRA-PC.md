@@ -1,0 +1,79 @@
+# Replicar esta configuración en otra PC
+
+Guía para un agente de código, o para seguirla a mano. La otra PC ya tiene Hyprland + HyDE.
+
+**Reglas:** hacer una copia antes de pisar nada, mandar a la papelera en lugar de borrar, no vaciar la papelera y no suspender ni bloquear la sesión sin avisar.
+
+## 1. Comprobar que sea compatible
+
+- `~/.local/share/hypr/hyde.lua` debe existir. Si no existe, HyDE todavía usa `.conf`: actualizarlo primero y no seguir.
+- Anotar monitores (`hyprctl monitors`), GPU (`lspci | grep -i vga`), tema activo (`HYDE_THEME` en `~/.local/state/hyde/staterc`) y dónde está el clon de HyDE. Acá es `~/Descargas/HyDE`.
+
+## 2. Copia de seguridad
+
+```bash
+cp -a ~/.config/hypr ~/hypr-backup-$(date +%F)
+cp -a ~/.config/fastfetch ~/fastfetch-backup-$(date +%F)
+```
+
+## 3. Traer el repo
+
+```bash
+cd ~/.config/hypr
+git init -b master
+git remote add origin git@github.com:rodrygo-c-garcia/hyprland-configs.git
+git fetch origin
+git checkout -f -B master origin/master
+```
+
+Si la carpeta ya era un repo de git, parar y preguntar.
+
+## 4. Adaptar lo que depende de la máquina
+
+- **Monitores:** en `hyprland.lua`, la línea `hl.monitor` es de la notebook original. Cambiarla por los datos de esta PC, o por los que tenía en la copia.
+- **Ajustes propios de esta PC:** comparar la copia con lo nuevo (`hyprland.lua`, `keybinds-user.lua`, `hypridle.conf`) y preguntar qué conservar.
+- **KDE Connect:** `hyprland.lua` lo inicia. Si no está instalado, quitar esa línea.
+- **Sección Hardware de `AGENTS.md`:** describe la notebook original.
+
+Estos cambios quedan solo en esta PC. Para no mezclarlos con la otra, guardarlos en una rama propia y no subirlos a `master`.
+
+## 5. Lo que está fuera del repo
+
+**Imagen y frases de la terminal.** En `~/.config/fastfetch/config.jsonc`, reemplazar el `source` de `logo` y el `text` del módulo que usa `hyprctl splash`:
+
+```json
+"source": "\"$(find $HOME/.config/hypr/logos -type f | shuf -n 1)\"",
+"text": "grep . $HOME/.config/hypr/frases.txt | shuf -n 1"
+```
+
+**Pantalla de bloqueo.** En `~/.local/state/hyde/staterc`, dejar `HYPRLOCK_LAYOUT="rh-sf-pro"` (agregar la línea si falta) y regenerar:
+
+```bash
+hyde-shell hyprlock --reload
+```
+
+**Inactividad.** Reiniciar el servicio para que tome `hypridle.conf`:
+
+```bash
+systemctl --user restart hyde-Hyprland-idle.service
+```
+
+## 6. Limpieza (opcional, preguntar antes)
+
+- **Temas:** se conservan los de `mis-temas.lst`. De los demás, mandar a la papelera sus carpetas en `~/.config/hyde/themes/`, `~/.themes/` y `~/.local/share/themes/`. Antes, revisar que no tengan wallpapers propios y que ninguno sea el tema activo.
+- **Íconos:** solo los que no use ningún tema conservado (`$ICON_THEME` en cada `hypr.theme`).
+- **Layouts de bloqueo:** en `hyprlock/`, conservar `rh-*`, `HyDE.conf` y `theme.conf`.
+- **Archivos viejos sin uso en `~/.config/hypr`:** `hyde.conf`, `init-services.conf`, `workspaces.conf`, `userprefs.conf`, `keybindings.conf`, `windowrules.conf`, `monitors.conf` y `pyprland.toml`. Antes, pasar a Lua lo que siga haciendo falta. `pypr` lee `~/.config/pypr/config.toml`.
+- **No tocar:** `hypridle.conf`, `hyprlock.conf`, `hyprsunset.conf`, `shaders/` y `themes/`.
+
+## 7. Verificar
+
+```bash
+hyprctl reload && hyprctl configerrors    # sin errores
+git -C ~/.config/hypr status              # solo los cambios de esta PC
+grep LAYOUT_PATH= ~/.config/hypr/hyprlock.conf   # rh-sf-pro.conf
+```
+
+A mano: abrir una terminal, probar los gestos de 3 y 4 dedos si hay touchpad, bloquear con `Super + L` y, con el modo café apagado, suspender y ver que pida la contraseña.
+
+Desde ahora, actualizar HyDE con `./install.sh -r -m`. Sin `-m` vuelven los temas borrados.
