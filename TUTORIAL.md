@@ -29,6 +29,8 @@ rh-dev
 
 Escribí parte del nombre y Enter. Se abren tres ventanas: editor, servidor y git.
 
+Si ves la barra `1 editor  2 servidor  3 git` arriba, ya estás adentro. Si cerraste Neovim, `rh-dev .` lo vuelve a abrir.
+
 `Ctrl+a` se aprieta, **se suelta**, y después va la otra tecla:
 
 | Tecla | Qué hace |
