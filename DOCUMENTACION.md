@@ -368,7 +368,7 @@ La muestra **fastfetch**, no kitty. Al abrir la terminal, `~/.config/zsh/user.zs
 - **Usar siempre la misma:** dejar una sola.
 - **Cambiar el tamaño:** `height`, en `~/.config/fastfetch/config.jsonc`.
 
-La frase sale al azar de `~/.config/hypr/frases.txt`, una por línea. Conviene que no pasen de 60 caracteres. HyDE usaba `hyprctl splash`, las frases propias de Hyprland, que cambian en Navidad y Año Nuevo.
+La frase sale al azar de `~/.config/hypr/frases.txt`, una por línea. Formato: `"frase" — Autor`. Conviene que no pasen de 80 caracteres. HyDE usaba `hyprctl splash`, las frases propias de Hyprland, que cambian en Navidad y Año Nuevo.
 
 HyDE marca `~/.config/fastfetch` como `preserve`, así que no pisa ese archivo. Si se instala en otra máquina, o si vuelven las imágenes de HyDE, estas dos líneas de `config.jsonc` deben quedar así:
 

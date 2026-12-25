@@ -1,6 +1,32 @@
-"El trabajo no está terminado." — Kobe Bryant
-"Descansa al final, no en el medio." — Kobe Bryant
-"El sueño no es el destino, es el camino." — Kobe Bryant
-Diseño y construyo de extremo a extremo.
-De la arquitectura al despliegue.
-Ingeniería de software para productos digitales.
+"Job's not finished." — Kobe Bryant
+"Rest at the end, not in the middle." — Kobe Bryant
+"It's not the destination, it's the journey." — Kobe Bryant
+"I can accept failure, but I can't accept not trying." — Michael Jordan
+"Don't count the days. Make the days count." — Muhammad Ali
+"Through every dark night, there's a bright day after that." — 2Pac
+"Keep ya head up." — 2Pac
+"Long live the rose that grew from concrete." — 2Pac
+"Reality is wrong. Dreams are for real." — 2Pac
+"Me against the world." — 2Pac
+"Still taking my time to perfect the beat." — Dr. Dre
+"You can do anything you set your mind to." — Eminem
+"The world is yours." — Nas
+"It was all a dream." — The Notorious B.I.G.
+"The marathon continues." — Nipsey Hussle
+"I will not lose." — Jay-Z
+"We gon' be alright." — Kendrick Lamar
+"Stay hungry. Stay foolish." — Steve Jobs
+"Real artists ship." — Steve Jobs
+"The journey is the reward." — Steve Jobs
+"Have the courage to follow your heart and intuition." — Steve Jobs
+"Done is better than perfect." — Mark Zuckerberg
+"Move fast and break things." — Mark Zuckerberg
+"The biggest risk is not taking any risk." — Mark Zuckerberg
+"Talk is cheap. Show me the code." — Linus Torvalds
+"Make it work, make it right, make it fast." — Kent Beck
+"Premature optimization is the root of all evil." — Donald Knuth
+"Simplicity is prerequisite for reliability." — Edsger Dijkstra
+"The best way to predict the future is to invent it." — Alan Kay
+"When in doubt, use brute force." — Ken Thompson
+"Focused, hard work is the real key to success." — John Carmack
+"Never trust a computer you can't throw out a window." — Steve Wozniak
