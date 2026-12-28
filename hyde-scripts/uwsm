@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Corrige el botón Logout de HyDE.
+# `hyde-shell logout` pregunta "uwsm check is-active", que responde que sí con
+# cualquier sesión gráfica. Si la sesión no la inició uwsm, "uwsm stop" no cierra
+# nada. Acá se responde que sí solo cuando uwsm maneja el compositor; todo lo
+# demás pasa sin cambios al programa real.
+if [[ "$*" == "check is-active" ]] &&
+    [[ -z "$(systemctl --user list-units --no-legend --state=active 'wayland-wm@*.service' 2>/dev/null)" ]]; then
+    exit 1
+fi
+exec /usr/bin/uwsm "$@"

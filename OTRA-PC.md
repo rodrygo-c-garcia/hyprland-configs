@@ -64,6 +64,13 @@ Para traer después las novedades de la otra PC: `git fetch origin && git merge 
 hyde-shell hyprlock --reload
 ```
 
+**Botón Logout.** Corrige un error de HyDE:
+
+```bash
+mkdir -p ~/.config/hyde/scripts
+cp ~/.config/hypr/hyde-scripts/uwsm ~/.config/hyde/scripts/ && chmod +x ~/.config/hyde/scripts/uwsm
+```
+
 **Inactividad.** Reiniciar el servicio para que tome `hypridle.conf`:
 
 ```bash

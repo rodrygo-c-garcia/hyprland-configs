@@ -395,6 +395,8 @@ HyDE marca `~/.config/fastfetch` como `preserve`, así que no pisa ese archivo. 
 
 **La sesión arranca vacía.** Revisar que el bloque `if not hyde then` siga al principio de `hyprland.lua`.
 
+**El botón Logout no hace nada.** HyDE cree que la sesión la maneja `uwsm` y corre `uwsm stop`, que no cierra nada. Lo corrige `~/.config/hyde/scripts/uwsm`, una carpeta que HyDE no toca al actualizar. Si falta, copiarlo desde `hyde-scripts/uwsm`.
+
 **Probar un archivo sin aplicarlo:**
 
 ```bash

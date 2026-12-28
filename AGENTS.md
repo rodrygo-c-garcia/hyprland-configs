@@ -31,6 +31,7 @@ No borrar el bloque `if not hyde then ... end` de `hyprland.lua`: es el que carg
 | ✅ `mis-temas.lst` | Temas que se conservan. Sin comentarios ni líneas vacías |
 | ✅ `logos/` | Imágenes que muestra fastfetch al abrir la terminal |
 | ✅ `frases.txt` | Frases que muestra fastfetch, una por línea |
+| ✅ `hyde-scripts/` | Copia versionada de `~/.config/hyde/scripts/`, los scripts que ganan sobre los de HyDE |
 | ✅ `~/.config/pypr/config.toml` | Terminal desplegable |
 | ✅ `~/.config/hyde/config.toml` | Overrides de HyDE (hoy vacío) |
 | 🟡 `hyprlock/` | Layouts de bloqueo. Cada update los reemplaza; los propios llevan prefijo `rh-` |
