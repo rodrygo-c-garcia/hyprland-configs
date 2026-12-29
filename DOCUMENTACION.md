@@ -432,7 +432,7 @@ rh-asistente estado
 rh-asistente eventos                        # cambios de estado, un JSON por línea
 ```
 
-- Suspender espera 5 segundos. Se cancela con `rh-asistente cancelar` o con `Ctrl + C` en la terminal donde se pidió.
+- Suspender espera 5 segundos. Se cancela con `rh-asistente cancelar` o con `Ctrl + C` en la terminal donde se pidió. Cerrar esa terminal **no** cancela: la PC se suspende igual. Para eso está `rh-asistente cancelar`, desde cualquier otra.
 - Si hay varios archivos o apps con ese nombre, no abre ninguno y los muestra. Repetir la orden con el nombre completo.
 - `pedir` termina con código 0 solo si se hizo todo. Si no entendió, si hay que elegir o si se canceló, termina con 1.
 
@@ -450,15 +450,19 @@ Después, `systemctl --user restart rh-asistente` y probar con `--simular`. Si l
 **Reglas de seguridad:**
 
 - Solo corre lo que está en la lista, y revisa cada argumento antes. Lo demás se rechaza y se informa.
-- Los comandos no pasan por un shell: no sirven `|`, `>`, `&&` ni variables.
-- Si la lista tiene `sudo`, `pkexec`, `doas` o `su`, el servicio no arranca. Tampoco acepta `bash`, `sh` ni otros shells.
+- El asistente no usa un shell para correr los comandos: no sirven `|`, `>`, `&&` ni variables.
+- El servicio no arranca si un comando de la lista nombra `sudo`, `sudo-rs`, `sudoedit`, `pkexec`, `doas`, `su`, `su-rs` o `run0`, ni si usa como argumento, o como primera palabra de uno, `sh`, `bash`, `rbash`, `dash`, `zsh`, `fish`, `ksh`, `csh`, `tcsh` o `busybox`.
+- Con los argumentos ya puestos, vuelve a mirar cada parte del comando y su primera palabra. Si es uno de esos programas, rechaza la acción. El detalle está al principio de `acciones.toml`.
+- No abre apps cuya línea `Exec` nombre uno de los programas de administrador.
+- Solo abre archivos que están de verdad en la carpeta personal: un enlace a algo de afuera no cuenta.
+- No puede saber qué hace por dentro un programa o un script. Antes de agregar uno a la lista, revisarlo.
 - Las acciones con `nivel = "confirmar"` esperan 5 segundos antes de correr.
 - Sin red, si Gemini tarda más de 10 segundos o si da un error, avisa y no hace nada.
 
 **Dónde queda cada cosa:**
 
 - **Clave:** `~/.config/rh-asistente/clave`. Nunca va al repo, que es público, ni aparece en los mensajes o el historial.
-- **Historial:** `~/.local/state/rh-asistente/historial.jsonl`. Guarda cada pedido, lo que se hizo y cuánto tardó. Se puede borrar.
+- **Historial:** `~/.local/state/rh-asistente/historial.jsonl`. Guarda cada pedido, lo que se hizo y cuánto tardó. Al pasar 1 MB queda la mitad más nueva. Se puede borrar.
 - **Lo que sale de la PC:** el texto del pedido y la descripción de las acciones, que van a Gemini. La búsqueda de apps y archivos se hace acá.
 
 **Desactivarlo:** `systemctl --user disable --now rh-asistente`.

@@ -18,7 +18,15 @@
 #   navegador  igual que app, pero solo navegadores web
 #   archivo    archivo de la carpeta personal, buscado por nombre
 #
-# Si algún comando contiene sudo, pkexec, doas o su, el servicio no arranca.
+# El servicio no arranca si en un comando o en "opciones" aparece:
+#   - en cualquier parte, como palabra suelta: sudo, sudo-rs, sudoedit, pkexec, doas,
+#     su, su-rs o run0
+#   - como argumento, o como primera palabra de uno: sh, bash, rbash, dash, zsh, fish,
+#     ksh, csh, tcsh o busybox
+# Con los argumentos ya puestos se vuelve a mirar cada parte del comando, entera y su
+# primera palabra: si es uno de esos programas, esa acción se rechaza. No se miran las
+# demás palabras, ni las direcciones web, ni la primera palabra de un archivo hallado.
+# Tampoco se sabe qué hace por dentro un programa o un script: revisarlo antes de agregarlo.
 
 [brillo]
 descripcion = "Sube o baja el brillo de la pantalla."

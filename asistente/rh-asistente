@@ -41,6 +41,7 @@ CUENTA_REGRESIVA = 5     # segundos para cancelar las acciones de nivel "confirm
 MAX_LLAMADAS = 5         # acciones por orden
 MAX_TEXTO = 2000
 MAX_RESPUESTA = 1 << 20
+MAX_HISTORIAL = 1 << 20   # bytes; al pasarlo queda la mitad más nueva
 
 INSTRUCCIONES = (
     "Sos el asistente de un escritorio Linux. Convertí la orden del usuario en llamadas a las "
@@ -101,8 +102,8 @@ class Rutas:
 
 # --- Lista de acciones -------------------------------------------------------
 
-PROHIBIDOS = {"sudo", "sudoedit", "pkexec", "doas", "su", "run0"}
-SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh"}
+PROHIBIDOS = {"sudo", "sudo-rs", "sudoedit", "pkexec", "doas", "su", "su-rs", "run0"}
+SHELLS = {"sh", "bash", "rbash", "dash", "zsh", "fish", "ksh", "csh", "tcsh", "busybox"}
 MARCADOR = re.compile(r"\{(\w+)\}")
 CLAVES_ARGUMENTO = {
     "opcion": {"opciones"}, "entero": {"minimo", "maximo"}, "texto": {"patron"},
@@ -153,6 +154,24 @@ def pide_administrador(texto):
     return PROHIBIDOS.intersection(re.split(r"[^A-Za-z0-9_-]+", texto))
 
 
+def programa_prohibido(texto, frase=True):
+    """Shell o programa de administrador que nombra un argumento del comando, o None.
+
+    Mira el argumento entero y, con frase=True, también su primera palabra: hay
+    programas que reciben otro comando en un solo texto ("kitty -e 'bash -c x'").
+    """
+    if texto.startswith(("http://", "https://")):
+        return None  # una dirección puede terminar en /sudo y no es un programa
+    candidatos = [texto]
+    if frase:
+        candidatos += texto.split()[:1]
+    for candidato in candidatos:
+        nombre = os.path.basename(candidato.strip().strip("'\""))
+        if nombre in PROHIBIDOS | SHELLS:
+            return nombre
+    return None
+
+
 def _textos(valor):
     return isinstance(valor, list) and bool(valor) and all(isinstance(v, str) and v for v in valor)
 
@@ -186,6 +205,8 @@ def _revisar_argumento(donde, datos):
             raise ErrorConfig(f"{donde}: opciones tiene que ser una lista de textos")
         if any(pide_administrador(o) for o in datos["opciones"]):
             raise ErrorConfig(f"{donde}: no se permiten opciones que pidan permisos de administrador")
+        if any(programa_prohibido(o) for o in datos["opciones"]):
+            raise ErrorConfig(f"{donde}: no se permite un intérprete de comandos como opción")
     if tipo == "entero" and not all(type(datos[c]) is int for c in propias):
         raise ErrorConfig(f"{donde}: minimo y maximo tienen que ser números enteros")
     if tipo == "texto":
@@ -201,7 +222,7 @@ def _revisar_comando(donde, comando, disponibles):
     for parte in comando:
         if pide_administrador(parte):
             raise ErrorConfig(f"{donde}: no se permiten comandos que pidan permisos de administrador ({parte})")
-        if os.path.basename(parte) in SHELLS:
+        if programa_prohibido(parte):
             raise ErrorConfig(f"{donde}: no se permite un intérprete de comandos ({parte})")
         for nombre in MARCADOR.findall(parte):
             if nombre not in disponibles:
@@ -285,17 +306,32 @@ def carpetas_de_apps():
     ]
 
 
+ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+
+
 def leer_desktop(ruta):
-    """Claves del grupo principal de un .desktop."""
+    """Claves del grupo principal de un .desktop, leídas como GLib, que es quien lo abre:
+    vale la última clave repetida y se traducen los escapes (\\s es un espacio)."""
     datos, dentro = {}, False
     with contextlib.suppress(OSError):
-        for linea in ruta.read_text(encoding="utf-8", errors="replace").splitlines():
+        for linea in ruta.read_text(encoding="utf-8", errors="replace").split("\n"):
+            linea = linea.lstrip()
             if linea.startswith("["):
                 dentro = linea.strip() == "[Desktop Entry]"
             elif dentro and "=" in linea and not linea.startswith("#"):
                 clave, valor = linea.split("=", 1)
-                datos.setdefault(clave.strip(), valor.strip())
+                datos[clave.strip()] = re.sub(
+                    r"\\([sntr\\])", lambda m: ESCAPES[m[1]], valor.strip())
     return datos
+
+
+def exec_pide_administrador(linea_exec):
+    """Revisa la línea Exec tal como está y como queda sin comillas ni códigos (%u)."""
+    sin_codigos = re.sub(r"%.", "", linea_exec)
+    formas = [linea_exec, sin_codigos]
+    with contextlib.suppress(ValueError):  # comillas sin cerrar: gio tampoco la abre
+        formas += shlex.split(sin_codigos)
+    return any(map(pide_administrador, formas))
 
 
 def buscar_app(nombre, carpetas, solo_navegadores=False):
@@ -311,7 +347,7 @@ def buscar_app(nombre, carpetas, solo_navegadores=False):
             vistos.add(ident)
             datos = leer_desktop(ruta)
             if (datos.get("Type") != "Application" or not datos.get("Name")
-                    or "true" in (datos.get("NoDisplay"), datos.get("Hidden"))):
+                    or {"true", "1"} & {datos.get("NoDisplay"), datos.get("Hidden")}):
                 continue
             if solo_navegadores and "WebBrowser" not in datos.get("Categories", "").split(";"):
                 continue
@@ -330,7 +366,7 @@ def buscar_app(nombre, carpetas, solo_navegadores=False):
     if len(halladas) > 1:
         raise Varias(", ".join(sorted(halladas)[:10]))
     ((ruta, datos),) = halladas.values()
-    if pide_administrador(datos.get("Exec", "")):
+    if exec_pide_administrador(datos.get("Exec", "")):
         raise Rechazo(f"«{datos['Name']}» pide permisos de administrador")
     return str(ruta)
 
@@ -339,13 +375,17 @@ def buscar_archivos(nombre, casa, segundos=4, maximo=10):
     """Archivos cuyo nombre contiene lo dicho. Devuelve (rutas, si quedó algo sin mirar).
 
     Recorre primero lo más cercano a la carpeta personal, sin carpetas ocultas ni
-    node_modules. Si alguno se llama exactamente así, los demás no cuentan.
+    node_modules, ni enlaces a archivos de afuera. Si alguno se llama exactamente así, los demás no cuentan.
     """
     dicho = normalizar(nombre.removeprefix(f"{casa}/").removeprefix("~/"))
     dichas = palabras(nombre)
     if not dichas:
         return [], False
     limite = time.monotonic() + segundos
+    raiz = os.path.realpath(casa)
+
+    def adentro(ruta):
+        return os.path.realpath(ruta).startswith(f"{raiz}/")
     exactos, parecidos, cortada = [], [], False
     pendientes = deque([str(casa)])
     while pendientes:
@@ -372,9 +412,13 @@ def buscar_archivos(nombre, casa, segundos=4, maximo=10):
             archivo = normalizar(entrada.name)
             relativa = normalizar(os.path.relpath(entrada.path, casa))
             if archivo == dicho or ("/" in dicho and f"/{relativa}".endswith(f"/{dicho}")):
-                exactos.append(entrada.path)
+                grupo = exactos
             elif all(p in archivo for p in dichas):
-                parecidos.append(entrada.path)
+                grupo = parecidos
+            else:
+                continue
+            if adentro(entrada.path):
+                grupo.append(entrada.path)
     hallados = exactos or parecidos
     return hallados[:maximo], cortada or len(hallados) > maximo
 
@@ -405,8 +449,14 @@ class Guardia:
                 raise Rechazo(f"falta {argumento}")
             valores[argumento] = self._revisar(argumento, datos, valor)
         # En una sola pasada: lo que trae un valor no se vuelve a reemplazar.
-        return accion, [MARCADOR.sub(lambda m: valores[m[1]], parte)
-                        for parte in accion.elegir_comando(valores)]
+        argv = [MARCADOR.sub(lambda m: valores[m[1]], parte) for parte in accion.elegir_comando(valores)]
+        # La ruta de un archivo hallado puede tener espacios ("su factura.pdf"): no es una frase.
+        archivos = {valores[a] for a, d in accion.argumentos.items() if d["tipo"] == "archivo" and a in valores}
+        for parte in argv:
+            prohibido = programa_prohibido(parte, frase=parte not in archivos)
+            if prohibido:
+                raise Rechazo(f"no se permite correr {prohibido}")
+        return accion, argv
 
     def _revisar(self, argumento, datos, valor):
         tipo = datos["tipo"]
@@ -640,27 +690,33 @@ class Orden:
         self.cancelada = threading.Event()
         self._candado = threading.Lock()
         self._ejecutando = False
+        self._ejecuto = False  # ya corrió alguna acción
 
     def empezar(self):
         """Reserva el paso a ejecutar: desde acá la acción ya no se cancela."""
         with self._candado:
-            self._ejecutando = not self.cancelada.is_set()
-            return self._ejecutando
+            if self.cancelada.is_set():
+                return False
+            self._ejecutando = self._ejecuto = True
+            return True
 
     def terminar(self):
         with self._candado:
             self._ejecutando = False
 
     def cancelar(self):
-        """False si hay una acción que ya arrancó."""
+        """Cancela lo que falte. Devuelve qué llegó a correr: "nada", "algo" o "en curso"."""
         with self._candado:
             self.cancelada.set()
-            return not self._ejecutando
+            if self._ejecutando:
+                return "en curso"
+            return "algo" if self._ejecuto else "nada"
 
 
 class Servicio:
     def __init__(self, rutas, transporte, ejecutor, esperar=None, carpetas_apps=None, casa=None):
         self.rutas = rutas
+        self.max_historial = MAX_HISTORIAL
         acciones = cargar_acciones(rutas.acciones)
         self._guardia = Guardia(
             acciones, carpetas_de_apps() if carpetas_apps is None else carpetas_apps, casa or Path.home())
@@ -710,8 +766,23 @@ class Servicio:
                               os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             with open(destino, "w", encoding="utf-8") as archivo:
                 archivo.write(self.serializar(registro) + "\n")
+            self._recortar_historial(self.rutas.estado / "historial.jsonl")
         except OSError as error:
             avisar_error(f"no se pudo escribir el historial ({type(error).__name__})")
+
+    def _recortar_historial(self, ruta):
+        if ruta.stat().st_size <= self.max_historial:
+            return
+        lineas = ruta.read_bytes().splitlines(keepends=True)
+        desde, total = len(lineas) - 1, len(lineas[-1])  # la última queda siempre
+        while desde and total + len(lineas[desde - 1]) <= self.max_historial // 2:
+            desde -= 1
+            total += len(lineas[desde])
+        # Se escribe aparte y se reemplaza de una vez, para no dejar el archivo a medias.
+        nuevo = ruta.with_suffix(".tmp")
+        with open(os.open(nuevo, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as archivo:
+            archivo.writelines(lineas[desde:])
+        os.replace(nuevo, ruta)
 
     def _leer_clave(self):
         ruta = self.rutas.clave
@@ -824,9 +895,12 @@ class Servicio:
             ordenes = [o for o in self._ordenes.values() if ident in (None, o.id)]
         if not ordenes:
             return self._respuesta("No hay ninguna orden para cancelar.", error=True)
-        if all([orden.cancelar() for orden in ordenes]):
+        corrio = {orden.cancelar() for orden in ordenes}
+        if corrio == {"nada"}:
             return self._respuesta("Orden cancelada.", ok=True)
-        return self._respuesta("Una acción ya había empezado y no se puede parar. Se cancela el resto.", error=True)
+        motivo = ("Una acción ya había empezado y no se puede parar." if "en curso" in corrio
+                  else "Ya se había ejecutado: no se pudo cancelar.")
+        return self._respuesta(f"{motivo} Si quedaba algo más, se cancela.", error=True)
 
     def estado(self):
         with self._candado:

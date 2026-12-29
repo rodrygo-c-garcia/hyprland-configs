@@ -257,6 +257,20 @@ class Abrir(Base):
             self.assertEqual(self.pedir(llamada("abrir_app", nombre=nombre))[0], 1)
         self.assertEqual(self.corridos, [])
 
+    def test_exec_con_sudo_disimulado_no_se_abre(self):
+        self.app("a", "Zeta", exec_=r"env\ssudo\sx")
+        self.app("b", "Yota", "Exec=sudo x")
+        self.app("c", "Xi", exec_="sudo-rs x")
+        self.app("d", "Rho", exec_="s'u'do x")
+        self.app("e", "Tau", exec_="su%udo x")
+        self.app("f", "Fi", " Exec=sudo x")
+        self.app("g", "Psi", exec_="sudo x\x0cExec=programa")
+        for nombre in ("Zeta", "Yota", "Xi", "Rho", "Tau", "Fi", "Psi"):
+            codigo, salida, _ = self.pedir(llamada("abrir_app", nombre=nombre))
+            self.assertEqual(codigo, 1, nombre)
+            self.assertIn("pide permisos de administrador", salida)
+        self.assertEqual(self.corridos, [])
+
     def test_web_solo_http(self):
         for url in ("file:///etc/passwd", "javascript:alert(1)", "ftp://x.com", "youtube.com", "--help",
                     "https://", "https://x.com/a b", "http://[mal"):
@@ -302,6 +316,27 @@ class Abrir(Base):
         self.assertIn("no encontré ningún archivo", salida)
         self.assertEqual(self.corridos, [])
 
+    def test_enlace_que_sale_de_la_carpeta_personal_no_se_abre(self):
+        afuera = self.raiz / "secreto.txt"
+        afuera.touch()
+        (self.casa / "secreto.txt").symlink_to(afuera)
+        codigo, salida, _ = self.pedir(llamada("abrir_archivo", nombre="secreto.txt"))
+        self.assertEqual(codigo, 1)
+        self.assertIn("no encontré ningún archivo", salida)
+        self.assertEqual(self.corridos, [])
+        # Un enlace a algo de adentro sí sirve.
+        (self.casa / "nota.txt").touch()
+        (self.casa / "atajo.txt").symlink_to(self.casa / "nota.txt")
+        self.assertEqual(self.pedir(llamada("abrir_archivo", nombre="atajo.txt"))[0], 0)
+        self.assertEqual(self.corridos, [["gio", "open", str(self.casa / "atajo.txt")]])
+
+    def test_nombres_comunes_no_se_confunden_con_programas(self):
+        archivo = self.casa / "su factura.pdf"
+        archivo.touch()
+        url = "https://wiki.archlinux.org/title/sudo"
+        self.assertEqual(self.pedir(llamada("abrir_archivo", nombre="su factura"), llamada("abrir_web", url=url))[0], 0)
+        self.assertEqual(self.corridos, [["gio", "open", str(archivo)], ["gio", "open", url]])
+
     def test_busqueda_con_limites(self):
         for n in range(40):
             (self.casa / f"nota{n}.txt").touch()
@@ -338,6 +373,27 @@ class Confirmar(Base):
         hilo.join(5)
         self.assertEqual([a["estado"] for a in respuesta[-1]["acciones"]], ["cancelado", "cancelado"])
         self.assertEqual(self.corridos, [])
+
+    def test_cancelar_despues_de_ejecutar_dice_la_verdad(self):
+        self.gemini.partes = [llamada("brillo", direccion="bajar")]
+        self.arrancar()
+        anotando, seguir = threading.Event(), threading.Event()
+        self.addCleanup(seguir.set)
+
+        def anotar(_):
+            anotando.set()
+            seguir.wait(5)
+        with mock.patch.object(self.servicio, "_anotar", anotar):
+            hilo = threading.Thread(target=lambda: list(
+                rh.hablar(self.rutas.socket, {"orden": "pedir", "texto": "x", "simular": False})))
+            hilo.start()
+            self.assertTrue(anotando.wait(5))
+            codigo, salida, errores = self.cliente("cancelar")
+            seguir.set()
+            hilo.join(5)
+        self.assertEqual(len(self.corridos), 1)
+        self.assertEqual((codigo, salida), (1, ""))
+        self.assertIn("Ya se había ejecutado: no se pudo cancelar", errores)
 
     def test_cancelar_mientras_piensa(self):
         self.gemini.demora = threading.Event()
@@ -437,6 +493,19 @@ class Privacidad(Base):
         self.assertEqual([l["texto"] for l in self.historial()], ["bajá el brillo", "otra"])
         self.assertEqual((self.rutas.estado / "historial.jsonl").stat().st_mode & 0o777, 0o600)
 
+    def test_historial_con_tope_conserva_lo_mas_nuevo(self):
+        self.arrancar()
+        self.servicio.max_historial = 2000
+        archivo = self.rutas.estado / "historial.jsonl"
+        for n in range(40):
+            self.pedir(texto=f"orden {n}")
+            self.assertLessEqual(archivo.stat().st_size, 2000)
+        numeros = [int(l["texto"].split()[1]) for l in self.historial()]
+        self.assertGreater(len(numeros), 1)
+        self.assertEqual(numeros, list(range(numeros[0], 40)))
+        self.assertEqual(archivo.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in self.rutas.estado.iterdir()], ["historial.jsonl"])
+
     def test_socket_solo_para_el_usuario(self):
         self.arrancar()
         self.assertEqual(self.rutas.socket.stat().st_mode & 0o777, 0o600)
@@ -506,6 +575,31 @@ class ListaDeAcciones(unittest.TestCase):
             with self.assertRaisesRegex(rh.ErrorConfig, "administrador"):
                 self.accion(["ls"], extra=extra)
         self.accion(["suma", "resumen"])
+
+    def test_se_niega_a_cargar_variantes_y_shells(self):
+        for programa in ("sudo-rs", "su-rs"):
+            with self.assertRaisesRegex(rh.ErrorConfig, "administrador", msg=programa):
+                self.accion([programa, "x"])
+        for shell in ("sh", "bash", "rbash", "dash", "zsh", "fish", "ksh", "csh", "tcsh", "busybox"):
+            for comando in ([shell], ["env", f"/bin/{shell}"], ["kitty", "-e", f"{shell} -c x"]):
+                with self.assertRaisesRegex(rh.ErrorConfig, "intérprete", msg=comando):
+                    self.accion(comando)
+        with self.assertRaisesRegex(rh.ErrorConfig, "intérprete"):
+            self.accion(["env", "{a}"], extra=(
+                '[x.argumentos.a]\ntipo = "opcion"\nopciones = ["bash"]\ndescripcion = "a"'))
+
+    def test_programa_prohibido_armado_con_argumentos_se_rechaza(self):
+        def preparar(comando, argumento, valor):
+            acciones = self.accion(comando, extra=f'[x.argumentos.q]\ndescripcion = "q"\n{argumento}')
+            return rh.Guardia(acciones, [], Path("/nada")).preparar("x", {"q": valor})[1]
+        libre = 'tipo = "texto"\npatron = ".*"'
+        casos = [(["env", "s{q}"], 'tipo = "opcion"\nopciones = ["udo"]', "udo")]
+        casos += [(["env", "{q}"], libre, valor) for valor in (
+            "sudo", "/usr/bin/sudo", "su-rs", "bash", "/bin/tcsh", "bash -c x", " sudo x", "'bash' -c x")]
+        for caso in casos:
+            with self.assertRaisesRegex(rh.Rechazo, "no se permite", msg=caso):
+                preparar(*caso)
+        self.assertEqual(preparar(["env", "{q}"], libre, "resumen de su casa"), ["env", "resumen de su casa"])
 
     def test_se_niega_a_cargar_listas_mal_escritas(self):
         malos = {
