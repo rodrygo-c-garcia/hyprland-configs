@@ -34,6 +34,7 @@ No borrar el bloque `if not hyde then ... end` de `hyprland.lua`: es el que carg
 | ✅ `frases.txt` | Frases que muestra fastfetch, una por línea |
 | ✅ `hyde-scripts/` | Copia versionada de `~/.config/hyde/scripts/`, los scripts que ganan sobre los de HyDE |
 | ✅ `rofi-adaptativo/` | Copia versionada de `~/.local/bin/rh-rofi-decay` y su timer de systemd (`~/.config/systemd/user/`) |
+| ✅ `asistente/` | Asistente de voz y texto: servicio `rh-asistente`, robot `rh-asistente-robot`, lista de acciones y pruebas. Se instala con `asistente/instalar.sh` |
 | ✅ `~/.config/pypr/config.toml` | Terminal desplegable |
 | ✅ `~/.config/hyde/config.toml` | Overrides de HyDE (hoy vacío) |
 | 🟡 `hyprlock/` | Layouts de bloqueo. Cada update los reemplaza; los propios llevan prefijo `rh-` |
@@ -51,6 +52,7 @@ No borrar el bloque `if not hyde then ... end` de `hyprland.lua`: es el que carg
 - Para reemplazar un atajo de HyDE, copiar también sus flags desde `~/.local/share/hypr/lua/key_binds.lua`. Si no coinciden, quedan activos los dos.
 - Si `hyprland.lua` crece, separar en otro archivo y cargarlo con `require("nombre")`. No usar nombres que ya usa HyDE (`variables`, `defaults`, `env`, `events`, `key_binds`, `window_rules`, `layer_rules`, `dynamic`, `start_up`).
 - Scripts propios: `~/.local/bin/rh-*`.
+- Asistente: después de editar algo en `asistente/`, correr `python3 -B -m unittest discover -s asistente/pruebas` y `asistente/instalar.sh`. Nunca leer ni versionar `~/.config/rh-asistente/clave`. Toda acción nueva va en `acciones.toml`, sin `sudo`.
 - No inventar sintaxis Lua: buscar un ejemplo real en `~/.local/share/hypr/lua/`.
 
 ## Verificar un cambio

@@ -80,6 +80,16 @@ install -Dm644 -t ~/.config/systemd/user/ rh-rofi-decay.service rh-rofi-decay.ti
 systemctl --user daemon-reload && systemctl --user enable --now rh-rofi-decay.timer
 ```
 
+**Asistente de voz y texto.** Necesita una clave propia de la API de Gemini, que no está en el repo. Crearla en [AI Studio](https://aistudio.google.com) y guardarla sin mostrarla en pantalla: pegarla cuando el comando quede esperando y apretar Enter.
+
+```bash
+mkdir -p ~/.config/rh-asistente && read -rs k && echo "$k" > ~/.config/rh-asistente/clave && chmod 600 ~/.config/rh-asistente/clave
+~/.config/hypr/asistente/instalar.sh
+rh-asistente pedir --simular "bajá el brillo"    # responde qué haría, sin hacerlo
+```
+
+Usa `pw-record`, `brightnessctl`, `wpctl`, `gio`, GTK4 y `gtk4-layer-shell`. Un agente de código no debe leer ni pedir la clave en el chat. Sin clave, el resto de la configuración funciona igual: para no usar el asistente, saltear este paso y quitar sus tres atajos de `keybinds-user.lua`.
+
 **Inactividad.** Reiniciar el servicio para que tome `hypridle.conf`:
 
 ```bash

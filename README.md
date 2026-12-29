@@ -18,6 +18,7 @@ Este repo guarda solo lo propio. La base (temas, barra, menús, scripts) la inst
 | `DOCUMENTACION.md` | Guía completa y recetas |
 | `CAMBIOS.md` | Qué cambió, por qué y cómo aplicarlo en otra PC |
 | `hyde-scripts/`, `rofi-adaptativo/` | Scripts propios que se instalan fuera de esta carpeta |
+| `asistente/` | Asistente de voz y texto con un robot en pantalla (usa la API de Gemini) |
 
 ## Instalar en otra máquina
 
