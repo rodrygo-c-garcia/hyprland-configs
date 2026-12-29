@@ -482,7 +482,7 @@ Al lado del robot, una burbuja dice siempre qué pasa: el estado, lo principal y
 - **Escribir una orden:** `Super + Shift + Espacio`, escribir y `Enter`. El mismo atajo lo esconde; si el cuadro de texto estaba a la vista pero sin el cursor, primero pone el cursor. Un clic en el robot también lo llama o lo esconde.
 - **Cancelar:** durante la cuenta regresiva, el botón **Cancelar**. `Esc` hace lo mismo si la burbuja tiene el teclado.
 - **Esconderlo:** `Esc` o el atajo. En un error, también **Descartar**. Con una orden en curso no se esconde: solo se va el cuadro de texto.
-- **Al hablar** aparece sin quitarle el teclado a la ventana en uso. Para usar `Esc` ahí, primero pasar el mouse por la burbuja o usar el atajo.
+- **Al hablar** aparece sin quitarle el teclado a la ventana en uso. Pasarle el mouse por encima tampoco se lo quita. Para usar `Esc` ahí, primero apretar `Super + Shift + Espacio`; el botón "Cancelar" funciona siempre con un clic.
 - **Tenerlo siempre a la vista:** `systemctl --user edit rh-asistente-robot`, agregar debajo de `[Service]` una línea `ExecStart=` vacía y otra `ExecStart=%h/.local/bin/rh-asistente-robot --siempre-visible`, y reiniciarlo.
 - **Pantalla completa:** el robot se esconde detrás de la ventana y su atajo no hace nada. Mientras está tapado vuelven las notificaciones, también la de la cuenta regresiva, que dice cómo cancelarla.
 - **Notificaciones:** mientras el robot está en marcha, el asistente no manda, porque el robot aparece solo. Si se lo para o queda tapado, vuelven.

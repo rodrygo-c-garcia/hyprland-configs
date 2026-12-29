@@ -788,7 +788,8 @@ def correr(vista, ruta, simular=False, instancia=None):
             teclas.connect("key-pressed", self.tecla)
             self.panel.add_controller(teclas)
             self.mouse = Gtk.EventControllerMotion()
-            self.mouse.connect("enter", lambda *_: Capa.set_keyboard_mode(
+            # Pasar el mouse por el globo no le da el teclado: solo cuenta si hay caja de texto.
+            self.mouse.connect("enter", lambda *_: vista.foco and Capa.set_keyboard_mode(
                 self.panel, Capa.KeyboardMode.ON_DEMAND))
             self.panel.add_controller(self.mouse)
 
@@ -940,12 +941,14 @@ def correr(vista, ruta, simular=False, instancia=None):
                 if monitor and monitor != Capa.get_monitor(ventana) and not self.panel.is_active():
                     ventana.set_visible(False)
                     Capa.set_monitor(ventana, monitor)
+                if va and ventana is self.panel:
+                    # El globo acepta el teclado solo mientras está la caja de texto. Se revisa en
+                    # cada cambio y no solo al aparecer: si la caja se cierra con una orden en
+                    # marcha, el teclado vuelve a la ventana en uso.
+                    modo = Capa.KeyboardMode.ON_DEMAND if (con_teclado or vista.foco) else Capa.KeyboardMode.NONE
+                    if Capa.get_keyboard_mode(ventana) != modo:
+                        Capa.set_keyboard_mode(ventana, modo)
                 if va and not ventana.get_visible():
-                    if ventana is self.panel:
-                        # Hyprland le da el teclado a lo que aparece aceptándolo. Al abrirse solo no
-                        # tiene que robárselo a la ventana en uso: lo acepta cuando llega el mouse.
-                        Capa.set_keyboard_mode(
-                            ventana, Capa.KeyboardMode.ON_DEMAND if con_teclado else Capa.KeyboardMode.NONE)
                     ventana.present()
                 elif not va and ventana.get_visible():
                     ventana.set_visible(False)
