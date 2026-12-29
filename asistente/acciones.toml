@@ -17,6 +17,7 @@
 # {minimo_brillo} lo completa el servicio: es el 5% del brillo máximo de la pantalla.
 # {brillo_actual} y {volumen_actual} van solo en frase y frase_con: es el nivel que quedó, leído
 # del sistema después de ejecutar. Si no es el del argumento "porcentaje", la frase lo dice.
+# {ventanas_cerradas} también: qué app se cerró, cuántas ventanas y si alguna sigue abierta.
 #
 # Tipos de argumento:
 #   opcion     uno de la lista "opciones"
@@ -26,12 +27,16 @@
 #   app        app instalada; {nombre} queda como la ruta de su .desktop
 #   navegador  igual que app, pero solo navegadores web
 #   archivo    archivo de la carpeta personal, buscado por nombre
+#   ventana    app con ventanas abiertas ahora, o título de alguna. El comando corre una vez por ventana, y {nombre}
+#              queda como la dirección que le da Hyprland. Va uno solo por acción y es obligatorio
 #
 # El servicio no arranca si en un comando o en "opciones" aparece:
 #   - en cualquier parte, como palabra suelta: sudo, sudo-rs, sudoedit, pkexec, doas,
 #     su, su-rs o run0
 #   - como argumento, o como primera palabra de uno: sh, bash, rbash, dash, zsh, fish,
 #     ksh, csh, tcsh o busybox
+#   - igual que los anteriores, lo que termina programas a la fuerza: kill, pkill, killall,
+#     xkill. En una expresión de Hyprland (hl.…) tampoco window.kill ni window.signal
 # Con los argumentos ya puestos se vuelve a mirar cada parte del comando, entera y su
 # primera palabra: si es uno de esos programas, esa acción se rechaza. No se miran las
 # demás palabras, ni las direcciones web, ni la primera palabra de un archivo hallado.
@@ -114,6 +119,16 @@ frase = "Abrí {nombre}"
 [abrir_archivo.argumentos.nombre]
 tipo = "archivo"
 descripcion = "Nombre del archivo o parte del nombre, tal como se dijo. Ejemplo: factura."
+
+[cerrar_app]
+descripcion = "Cierra todas las ventanas de una aplicación abierta, en todos los espacios de trabajo: \"cerrá Firefox\", \"cerrá todas las ventanas de Brave\". Si la orden nombra varias (\"cerrá Firefox y Brave\"), hacer una llamada por cada una. No usarla para cerrar todo (\"cerrá todo\", \"cerrá todas las ventanas\") ni para una pestaña: para eso no hay ninguna función. Si la orden nombra lo que muestra una ventana y no una aplicación (\"cerrá YouTube\"), pasar ese nombre: se cierran solo las ventanas con ese título."
+nivel = "directo"
+# Lo mismo que el botón de cerrar de la ventana: si hay algo sin guardar, la app puede preguntar.
+comando = ["hyprctl", "dispatch", "hl.dsp.window.close({ window = \"address:{nombre}\" })"]
+frase = "Cerré {ventanas_cerradas}"
+[cerrar_app.argumentos.nombre]
+tipo = "ventana"
+descripcion = "Nombre de la aplicación, o de lo que muestra la ventana, sin artículos. Ejemplo: Firefox."
 
 [suspender]
 descripcion = "Suspende la computadora (dormir)."

@@ -53,6 +53,8 @@ MAX_HISTORIAL = 1 << 20   # bytes; al pasarlo queda la mitad más nueva
 MIN_GRABACION = 0.3      # segundos; menos es un toque sin querer
 MAX_GRABACION = 30
 MAX_AUDIO = 8 << 20      # bytes
+MAX_VENTANAS = 12        # más que eso parece un error al reconocer la app
+ESPERA_CIERRE = 3        # segundos para que se vayan las ventanas antes de decir cuáles siguen
 CLIP = "rh-asistente-voz-"
 CARPETA_BRILLO = "/sys/class/backlight"
 
@@ -139,10 +141,12 @@ class Rutas:
 
 PROHIBIDOS = {"sudo", "sudo-rs", "sudoedit", "pkexec", "doas", "su", "su-rs", "run0"}
 SHELLS = {"sh", "bash", "rbash", "dash", "zsh", "fish", "ksh", "csh", "tcsh", "busybox"}
+# Terminan un programa sin dejarlo guardar. Las ventanas se cierran con window.close.
+MATAR = {"kill", "pkill", "killall", "xkill", "killwindow", "forcekillactive", "forcekillwindow", "signalwindow"}
 MARCADOR = re.compile(r"\{(\w+)\}")
 CLAVES_ARGUMENTO = {
     "opcion": {"opciones"}, "entero": {"minimo", "maximo"}, "texto": {"patron"},
-    "url": set(), "app": set(), "navegador": set(), "archivo": set(),
+    "url": set(), "app": set(), "navegador": set(), "archivo": set(), "ventana": set(),
 }
 
 
@@ -224,7 +228,7 @@ def pide_administrador(texto):
 
 
 def programa_prohibido(texto, frase=True):
-    """Shell o programa de administrador que nombra un argumento del comando, o None.
+    """Shell, programa de administrador o que mata procesos que nombra un argumento, o None.
 
     Mira el argumento entero y, con frase=True, también su primera palabra: hay
     programas que reciben otro comando en un solo texto ("kitty -e 'bash -c x'").
@@ -236,9 +240,19 @@ def programa_prohibido(texto, frase=True):
         candidatos += texto.split()[:1]
     for candidato in candidatos:
         nombre = os.path.basename(candidato.strip().strip("'\""))
-        if nombre in PROHIBIDOS | SHELLS:
+        if nombre in PROHIBIDOS | SHELLS | MATAR:
             return nombre
+    if frase and "hl." in texto:  # expresión Lua para hyprctl dispatch
+        return next(iter((MATAR | {"signal"}).intersection(re.split(r"\W+", texto))), None)
     return None
+
+
+def _revisar_programa(donde, texto):
+    programa = programa_prohibido(texto)
+    if programa in SHELLS:
+        raise ErrorConfig(f"{donde}: no se permite un intérprete de comandos ({texto})")
+    if programa:
+        raise ErrorConfig(f"{donde}: no se permite terminar procesos a la fuerza ({texto})")
 
 
 def _textos(valor):
@@ -274,8 +288,8 @@ def _revisar_argumento(donde, datos):
             raise ErrorConfig(f"{donde}: opciones tiene que ser una lista de textos")
         if any(pide_administrador(o) for o in datos["opciones"]):
             raise ErrorConfig(f"{donde}: no se permiten opciones que pidan permisos de administrador")
-        if any(programa_prohibido(o) for o in datos["opciones"]):
-            raise ErrorConfig(f"{donde}: no se permite un intérprete de comandos como opción")
+        for opcion in datos["opciones"]:
+            _revisar_programa(donde, opcion)
     if tipo == "entero" and not all(type(datos[c]) is int for c in propias):
         raise ErrorConfig(f"{donde}: minimo y maximo tienen que ser números enteros")
     if tipo == "texto":
@@ -291,8 +305,7 @@ def _revisar_comando(donde, comando, disponibles):
     for parte in comando:
         if pide_administrador(parte):
             raise ErrorConfig(f"{donde}: no se permiten comandos que pidan permisos de administrador ({parte})")
-        if programa_prohibido(parte):
-            raise ErrorConfig(f"{donde}: no se permite un intérprete de comandos ({parte})")
+        _revisar_programa(donde, parte)
         for nombre in MARCADOR.findall(parte):
             if nombre not in disponibles and nombre not in DEL_SISTEMA:
                 raise ErrorConfig(f"{donde}: el marcador {{{nombre}}} no corresponde a un argumento que siempre llegue")
@@ -351,6 +364,14 @@ def _revisar_accion(nombre, datos):
         if argumento not in argumentos or argumento in siempre:
             raise ErrorConfig(f"{nombre}.comando_con.{argumento}: tiene que ser un argumento opcional")
         _revisar_comando(f"{nombre}.comando_con.{argumento}", comando, siempre | {argumento})
+
+    # El comando corre una vez por ventana, con la dirección de cada una.
+    ventanas = [a for a, d in argumentos.items() if d["tipo"] == "ventana"]
+    comandos = [*([datos["comando"]] if "comando" in datos else []), *con.values(),
+                *(c for opciones in segun.values() for c in opciones.values())]
+    if ventanas and (len(ventanas) > 1 or ventanas[0] not in siempre
+                     or not all(any(f"{{{ventanas[0]}}}" in p for p in c) for c in comandos)):
+        raise ErrorConfig(f"{nombre}: lleva un solo argumento de tipo ventana, obligatorio y usado en el comando")
 
     frases = _tabla(datos.get("frase_con", {}), f"{nombre}.frase_con")
     if "frase" in datos:
@@ -433,11 +454,9 @@ def exec_pide_administrador(linea_exec):
     return any(map(pide_administrador, formas))
 
 
-def buscar_app(nombre, carpetas, solo_navegadores=False):
-    """Ruta del .desktop que corresponde al nombre dicho."""
-    dicho, dichas = normalizar(nombre), palabras(nombre)
+def apps_instaladas(carpetas):
+    """(identificador, ruta, datos) de cada app que se muestra en el menú."""
     vistos = set()
-    iguales, por_id, parecidas = {}, {}, {}
     for carpeta in carpetas:
         for ruta in sorted(carpeta.rglob("*.desktop")):
             ident = "-".join(ruta.relative_to(carpeta).with_suffix("").parts)
@@ -445,20 +464,30 @@ def buscar_app(nombre, carpetas, solo_navegadores=False):
                 continue
             vistos.add(ident)
             datos = leer_desktop(ruta)
-            if (datos.get("Type") != "Application" or not datos.get("Name")
-                    or {"true", "1"} & {datos.get("NoDisplay"), datos.get("Hidden")}):
-                continue
-            if solo_navegadores and "WebBrowser" not in datos.get("Categories", "").split(";"):
-                continue
-            nombres = [v for c, v in datos.items() if c == "Name" or c.startswith("Name[es")]
-            hallada = (ruta, datos)
-            if dicho in map(normalizar, nombres):
-                iguales.setdefault(datos["Name"], hallada)
-            if "".join(dichas) in ("".join(palabras(ident)), "".join(palabras(ident.rsplit(".", 1)[-1]))):
-                por_id.setdefault(datos["Name"], hallada)
-            if dichas and any(
-                    all(any(p.startswith(d) for p in palabras(n)) for d in dichas) for n in nombres):
-                parecidas.setdefault(datos["Name"], hallada)
+            if (datos.get("Type") == "Application" and datos.get("Name")
+                    and not {"true", "1"} & {datos.get("NoDisplay"), datos.get("Hidden")}):
+                yield ident, ruta, datos
+
+
+def nombres_de_app(datos):
+    return [v for c, v in datos.items() if c == "Name" or c.startswith("Name[es")]
+
+
+def buscar_app(nombre, carpetas, solo_navegadores=False):
+    """Ruta del .desktop que corresponde al nombre dicho."""
+    dicho, dichas = normalizar(nombre), palabras(nombre)
+    iguales, por_id, parecidas = {}, {}, {}
+    for ident, ruta, datos in apps_instaladas(carpetas):
+        if solo_navegadores and "WebBrowser" not in datos.get("Categories", "").split(";"):
+            continue
+        nombres = nombres_de_app(datos)
+        hallada = (ruta, datos)
+        if dicho in map(normalizar, nombres):
+            iguales.setdefault(datos["Name"], hallada)
+        if es_identificador(dichas, ident):
+            por_id.setdefault(datos["Name"], hallada)
+        if dichas and any(map(lambda n: empiezan(dichas, n), nombres)):
+            parecidas.setdefault(datos["Name"], hallada)
     halladas = iguales or por_id or parecidas
     if not halladas:
         raise Rechazo(f"no encontré {'el navegador' if solo_navegadores else 'la app'} «{nombre}»")
@@ -468,6 +497,121 @@ def buscar_app(nombre, carpetas, solo_navegadores=False):
     if exec_pide_administrador(datos.get("Exec", "")):
         raise Rechazo(f"«{datos['Name']}» pide permisos de administrador")
     return str(ruta)
+
+
+def es_identificador(dichas, ident):
+    """Si lo dicho es org.gnome.Calculator entero o su última parte."""
+    return "".join(dichas) in ("".join(palabras(ident)), "".join(palabras(ident.rsplit(".", 1)[-1])))
+
+
+def empiezan(dichas, nombre):
+    """Si cada palabra dicha es el principio de alguna del nombre."""
+    return all(any(p.startswith(d) for p in palabras(nombre)) for d in dichas)
+
+
+@dataclass
+class Ventanas:
+    """Las ventanas que hay que cerrar de una app. Cada una es (dirección, proceso)."""
+    app: str
+    abiertas: list
+    titulos: list | None = None  # solo si se la encontró por el título: ahí no son todas las de la app
+    quedan: list | None = None  # las que siguen después de pedirles que se cierren
+
+
+def leer_ventanas():
+    """Las ventanas abiertas, según Hyprland."""
+    try:
+        salida = subprocess.run(["hyprctl", "clients", "-j"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=2).stdout
+        ventanas = json.loads(salida)
+        if isinstance(ventanas, list) and all(isinstance(v, dict) for v in ventanas):
+            return ventanas
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    raise Fallo("no se pudo leer la lista de ventanas")
+
+
+def buscar_ventanas(nombre, carpetas):
+    """Las ventanas de lo que se nombró, en cualquier espacio de trabajo.
+
+    Primero vale el nombre o la clase exactos, después una parte: ahí son todas las de esa app.
+    Recién al final el título, y ahí son solo las que lo tienen.
+    """
+    dichas = palabras(nombre)
+    por_clase, por_ident = {}, {}
+    for ident, _, datos in apps_instaladas(carpetas):
+        por_clase.setdefault(datos.get("StartupWMClass", "").casefold(), datos)
+        por_ident.setdefault(ident.casefold(), datos)
+    grupos = {}  # app: [ventanas, nombres y clases, títulos]
+    for ventana in leer_ventanas():
+        clases = [c for c in (ventana.get("class"), ventana.get("initialClass")) if isinstance(c, str) and c]
+        if not clases or ventana.get("mapped") is False:
+            continue
+        datos = next((d[c.casefold()] for d in (por_clase, por_ident) for c in clases if c.casefold() in d), None)
+        grupo = grupos.setdefault(datos["Name"] if datos else clases[0], ([], set(), []))
+        grupo[0].append((ventana.get("address"), ventana.get("pid")))
+        grupo[1].update(clases, nombres_de_app(datos) if datos else [])
+        grupo[2].append(str(ventana.get("title") or ""))
+
+    # Una letra suelta coincide con casi todo, y «todo» no es una app: puede estar en cualquier título.
+    larga = len("".join(dichas)) > 1
+    con_titulo = larga and dichas[0] not in ("todo", "toda", "todos", "todas")
+    def con_ese_titulo(grupo):
+        return [i for i, t in enumerate(grupo[2]) if con_titulo and set(dichas) <= set(palabras(t))]
+    por_app = (
+        [a for a, g in grupos.items() if dichas and any(es_identificador(dichas, n) for n in g[1])]
+        or [a for a, g in grupos.items() if larga and any(empiezan(dichas, n) for n in g[1])])
+    halladas = por_app or [a for a, g in grupos.items() if con_ese_titulo(g)]
+    if not halladas:
+        raise Rechazo(f"no hay ninguna ventana de {nombre} abierta")
+    if len(halladas) > 1:
+        raise Varias(", ".join(sorted(halladas)[:10]))
+    app, titulos = halladas[0], None
+    abiertas = grupos[app][0]
+    if not por_app:
+        cuales = con_ese_titulo(grupos[app])
+        abiertas, titulos = [abiertas[i] for i in cuales], [imprimible(grupos[app][2][i], 40) for i in cuales]
+    if len(abiertas) > MAX_VENTANAS:
+        raise Rechazo(f"{app} tiene {len(abiertas)} ventanas abiertas y el máximo es {MAX_VENTANAS}")
+    if not all(isinstance(d, str) and re.fullmatch(r"0x[0-9a-f]{1,16}", d) for d, _ in abiertas):
+        raise Rechazo(f"Hyprland dio una dirección que no se entiende para una ventana de {app}")
+    return Ventanas(app, abiertas, titulos)
+
+
+def las_que_quedan(ventanas):
+    """Cuáles siguen abiertas, después de darles tiempo. None si no se pudo mirar."""
+    limite = time.monotonic() + ESPERA_CIERRE
+    while True:
+        try:
+            ahora = {(v.get("address"), v.get("pid")) for v in leer_ventanas()}
+        except Fallo:
+            return None
+        quedan = [v for v in ventanas if v in ahora]
+        if not quedan or time.monotonic() >= limite:
+            return quedan
+        time.sleep(0.2)
+
+
+def esperar_cierre(ventanas):
+    """Anota cuáles siguen abiertas: hyprctl dice ok aunque la app pregunte si guardar."""
+    ventanas.quedan = las_que_quedan(ventanas.abiertas)
+    if ventanas.quedan is None:
+        return
+    cuantas = len(ventanas.quedan)
+    if cuantas == len(ventanas.abiertas):
+        una = f"la ventana «{ventanas.titulos[0]}» de {ventanas.app}" if ventanas.titulos else ventanas.app
+        raise Fallo(f"{una} sigue abierta, puede estar esperando que guardes" if cuantas == 1 else
+                    f"las {cuantas} ventanas de {ventanas.app} siguen abiertas, "
+                    "pueden estar esperando que guardes")
+
+
+def cierre_a_medias(ventanas, pedidas, error):
+    """El error cuando falla el comando después de haber pedido cerrar algunas."""
+    total = f"{len(ventanas.abiertas)} ventanas de {ventanas.app}"
+    quedan = las_que_quedan(ventanas.abiertas[:pedidas])
+    if quedan is None:
+        return Fallo(f"pedí cerrar {pedidas} de {total}, no pude comprobar cuántas se cerraron, y después {error}")
+    return Fallo(f"cerré {pedidas - len(quedan)} de {total} y después {error}")
 
 
 def ruta_directa(nombre, casa):
@@ -620,10 +764,26 @@ def volumen_actual(valores):
     return _nivel(porcentaje, nota, valores)
 
 
+def ventanas_cerradas(valores):
+    ventanas = next(v for v in valores.values() if isinstance(v, Ventanas))
+    if ventanas.quedan is None:
+        raise Fallo("no se pudo comprobar")
+    total, quedan = len(ventanas.abiertas), len(ventanas.quedan)
+    cuantas = f"{total} ventana{'' if total == 1 else 's'}"
+    if not quedan and ventanas.titulos:
+        titulos = ", ".join(f"«{t}»" for t in ventanas.titulos[:3])
+        return f"{cuantas} de {ventanas.app}: {titulos}" + (f" y {total - 3} más" if total > 3 else "")
+    if not quedan:
+        return f"{ventanas.app}: {cuantas}"
+    siguen = ("una sigue abierta, puede" if quedan == 1 else f"{quedan} siguen abiertas, pueden")
+    return f"{total - quedan} de {total} ventanas de {ventanas.app}{' con ese título' if ventanas.titulos else ''}; {siguen} estar esperando que guardes"
+
+
 # Marcadores que resuelve el servicio y no vienen de Gemini.
 DEL_SISTEMA = {"minimo_brillo": minimo_brillo}
 # Los de las frases: miran cómo quedó el sistema después de ejecutar.
-LECTURAS = {"brillo_actual": brillo_actual, "volumen_actual": volumen_actual}
+LECTURAS = {"brillo_actual": brillo_actual, "volumen_actual": volumen_actual,
+            "ventanas_cerradas": ventanas_cerradas}
 
 
 def revisar_sentido(accion, direccion, porcentaje):
@@ -656,7 +816,10 @@ class Guardia:
         self.casa = casa
 
     def preparar(self, nombre, argumentos):
-        """Devuelve (acción, comando, valores revisados, los mismos valores para mostrar)."""
+        """Devuelve (acción, comandos, valores revisados, los mismos valores para mostrar).
+
+        Es un solo comando, salvo con un argumento de tipo ventana: ahí es uno por cada una.
+        """
         accion = self.acciones.get(nombre)
         if accion is None:
             raise Rechazo("esa acción no está en la lista")
@@ -678,15 +841,20 @@ class Guardia:
         # En una sola pasada: lo que trae un valor no se vuelve a reemplazar.
         comando = accion.elegir_comando(valores)
         reemplazos = {n: DEL_SISTEMA[n]() for n in DEL_SISTEMA if any(f"{{{n}}}" in p for p in comando)} | valores
-        argv = [MARCADOR.sub(lambda m: reemplazos[m[1]], parte) for parte in comando]
+        cuales = [{}]
+        for argumento, valor in valores.items():
+            if isinstance(valor, Ventanas):
+                cuales = [{argumento: direccion} for direccion, _ in valor.abiertas]
+        comandos = [[MARCADOR.sub(lambda m: (reemplazos | cual)[m[1]], parte) for parte in comando]
+                    for cual in cuales]
         # La ruta de un archivo hallado puede tener espacios ("su factura.pdf"): no es una frase.
         archivos = {valores[a] for a, d in accion.argumentos.items() if d["tipo"] == "archivo" and a in valores}
-        for parte in argv:
+        for parte in (parte for argv in comandos for parte in argv):
             prohibido = programa_prohibido(parte, frase=parte not in archivos)
             if prohibido:
                 raise Rechazo(f"no se permite correr {prohibido}")
         legibles = {a: self._legible(accion.argumentos[a]["tipo"], v) for a, v in valores.items()}
-        return accion, argv, valores, legibles
+        return accion, comandos, valores, legibles
 
     def _legible(self, tipo, valor):
         """Lo que de verdad se va a usar, dicho corto: el nombre de la app hallada, no el que se pidió."""
@@ -697,6 +865,8 @@ class Guardia:
         elif tipo == "url":
             partes = urlsplit(valor)
             valor = partes.hostname.removeprefix("www.") + partes.path.rstrip("/")
+        elif tipo == "ventana":
+            valor = valor.app
         return imprimible(valor, 80)
 
     def _revisar(self, argumento, datos, valor):
@@ -718,6 +888,8 @@ class Guardia:
             self._revisar_url(argumento, valor)
         elif tipo == "archivo":
             return self._archivo(valor)
+        elif tipo == "ventana":
+            return buscar_ventanas(valor.strip(), self.carpetas_apps)
         else:
             return buscar_app(valor, self.carpetas_apps, solo_navegadores=tipo == "navegador")
         return valor
@@ -1500,9 +1672,9 @@ class Servicio:
         """Devuelve (estado, detalle, frase propia de la acción o None)."""
         if orden.cancelada.is_set():
             return "cancelado", "", None
-        accion, argv, valores, legibles = self._guardia.preparar(nombre, argumentos)
+        accion, comandos, valores, legibles = self._guardia.preparar(nombre, argumentos)
         if simular:
-            return "simulado", f"correría: {shlex.join(argv)}", None
+            return "simulado", f"correría: {'; '.join(map(shlex.join, comandos))}", None
         if accion.nivel == "confirmar":
             def aviso(segundos):
                 return f"{accion.anuncio(segundos, legibles)}. Para cancelar: rh-asistente cancelar"
@@ -1520,7 +1692,15 @@ class Servicio:
             return "cancelado", "", None
         try:
             self._emitir("ejecutando", id=orden.id, accion=nombre)
-            detalle = self._ejecutor(argv) or ""
+            detalle = ""
+            ventanas = next((v for v in valores.values() if isinstance(v, Ventanas)), None)
+            for hechos, argv in enumerate(comandos):
+                try:
+                    detalle = self._ejecutor(argv) or ""
+                except Fallo as error:
+                    raise (cierre_a_medias(ventanas, hechos, error) if hechos else error) from None
+            if ventanas:
+                esperar_cierre(ventanas)
         finally:
             orden.terminar()
         return "hecho", detalle, accion.relato(valores, legibles)

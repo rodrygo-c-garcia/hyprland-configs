@@ -138,6 +138,12 @@ class Base(unittest.TestCase):
         leer = mock.patch.object(rh, "leer_volumen", lambda: self.sonido, create=True)
         leer.start()
         self.addCleanup(leer.stop)
+        # Nunca la lista real de ventanas.
+        self.ventanas, self.no_cierran = [], set()
+        for nombre, valor in (("leer_ventanas", lambda: list(self.ventanas)), ("ESPERA_CIERRE", 0)):
+            cambio = mock.patch.object(rh, nombre, valor, create=True)
+            cambio.start()
+            self.addCleanup(cambio.stop)
         # Cada cliente es un proceso nuevo: acá corren todos en el mismo y hay que simularlo.
         momento = mock.patch.object(rh, "momento_de_arranque", itertools.count(1000.0).__next__)
         momento.start()
@@ -156,6 +162,9 @@ class Base(unittest.TestCase):
 
     def ejecutar(self, argv):
         self.corridos.append(argv)
+        if argv[:2] == ["hyprctl", "dispatch"]:
+            self.ventanas = [v for v in self.ventanas
+                             if v["address"] not in argv[2] or v["address"] in self.no_cierran]
         if argv[0] in self.fallar:
             raise rh.Fallo(self.fallar[argv[0]])
 
@@ -462,7 +471,7 @@ class Ordenes(Base):
         self.assertEqual(cuerpo["contents"][0]["parts"], [{"text": "bajá el brillo"}])
         funciones = {f["name"]: f for f in cuerpo["tools"][0]["functionDeclarations"]}
         self.assertEqual(set(funciones), {
-            "brillo", "volumen", "abrir_app", "abrir_web", "abrir_archivo", "suspender"})
+            "brillo", "volumen", "abrir_app", "abrir_web", "abrir_archivo", "cerrar_app", "suspender"})
         parametros = funciones["brillo"]["parameters"]
         self.assertEqual(parametros["properties"]["direccion"]["enum"], ["subir", "bajar"])
         self.assertEqual(parametros["properties"]["porcentaje"]["type"], "INTEGER")
@@ -649,6 +658,205 @@ class Abrir(Base):
         encontrados, cortada = rh.buscar_archivos("nota", self.casa, maximo=5)
         self.assertEqual((len(encontrados), cortada), (5, True))
         self.assertEqual(rh.buscar_archivos("nota", self.casa, segundos=-1), ([], True))
+
+
+class Cerrar(Base):
+    def setUp(self):
+        super().setUp()
+        self.app("brave-browser", "Brave", "StartupWMClass=brave-browser")
+        self.ventana("0x1a", "firefox", "YouTube — Mozilla Firefox", "1")
+        self.ventana("0x2b", "brave-browser", "Ofertas de Firefox", "5")
+        self.ventana("0x3c", "org.gnome.Calculator", "Calculadora", "2")
+
+    def ventana(self, direccion, clase, titulo="", espacio="1", **mas):
+        self.ventanas.append({"address": direccion, "class": clase, "initialClass": clase, "title": titulo,
+                              "mapped": True, "pid": 7, "workspace": {"name": espacio}, **mas})
+
+    def cerrar(self, nombre, **opciones):
+        self.corridos.clear()
+        codigo, salida, _ = self.pedir(llamada("cerrar_app", nombre=nombre), **opciones)
+        return codigo, salida.split("  [")[0].strip()
+
+    @staticmethod
+    def orden(direccion):
+        return ["hyprctl", "dispatch", f'hl.dsp.window.close({{ window = "address:{direccion}" }})']
+
+    def test_cierra_todas_las_ventanas_en_todos_los_espacios(self):
+        self.ventana("0x4d", "firefox", "Otra", "3")
+        self.ventana("0x5e", "firefox", "Escondida", "special:S-console", hidden=True)
+        self.assertEqual(self.cerrar("Firefox"), (0, "Cerré Firefox: 3 ventanas"))
+        self.assertEqual(self.corridos, [self.orden(d) for d in ("0x1a", "0x4d", "0x5e")])
+        self.assertEqual([v["address"] for v in self.ventanas], ["0x2b", "0x3c"])
+
+    def test_como_se_la_puede_nombrar(self):
+        self.ventana("0x9", "raro.editor", "Diseño final")
+        self.ventana("0xa", "nueva", "x", initialClass="vieja")
+        for nombre, frase in (("CALCULADORÁ", "Cerré Calculator: 1 ventana"),   # nombre en español
+                              ("gnome calculator", "Cerré Calculator: 1 ventana"),
+                              ("brave", "Cerré Brave: 1 ventana"),
+                              ("editor", "Cerré raro.editor: 1 ventana"),
+                              ("diseno", "Cerré 1 ventana de raro.editor: «Diseño final»"),
+                              ("vieja", "Cerré nueva: 1 ventana")):
+            antes = list(self.ventanas)
+            self.assertEqual(self.cerrar(nombre), (0, frase), nombre)
+            self.assertEqual(len(self.corridos), 1)
+            self.ventanas = antes
+
+    def test_por_el_titulo_cierra_solo_esas_ventanas(self):
+        self.ventana("0x4d", "firefox", "Correo — Mozilla Firefox")
+        self.assertEqual(self.cerrar("youtube"), (0, "Cerré 1 ventana de Firefox: «YouTube — Mozilla Firefox»"))
+        self.assertEqual(self.corridos, [self.orden("0x1a")])
+        self.assertEqual([v["address"] for v in self.ventanas], ["0x2b", "0x3c", "0x4d"])
+        # Por el nombre de la app siguen siendo todas.
+        self.ventana("0x5e", "firefox", "YouTube")
+        self.assertEqual(self.cerrar("firefox"), (0, "Cerré Firefox: 2 ventanas"))
+
+    def test_varias_por_el_titulo(self):
+        for i in range(4):
+            self.ventana(f"0x7{i}", "firefox", f"Mapa {i} " + "x" * 80)
+        self.ventana("0x9", "firefox", "Otra")
+        titulos = ", ".join(f"«Mapa {i} {'x' * 33}…»" for i in range(3))
+        self.assertEqual(self.cerrar("mapa", simular=True)[0], 0)
+        self.no_cierran = {"0x70"}
+        self.assertEqual(self.cerrar("mapa"), (0, (
+            "Cerré 3 de 4 ventanas de Firefox con ese título; una sigue abierta, puede estar esperando que guardes")))
+        self.assertEqual(self.cerrar("mapa"), (1, (
+            f"Cerrar app: falló, la ventana «Mapa 0 {'x' * 33}…» de Firefox sigue abierta, "
+            "puede estar esperando que guardes")))
+        for i in range(1, 4):
+            self.ventana(f"0x7{i}", "firefox", f"Mapa {i} " + "x" * 80)
+        self.no_cierran = set()
+        self.assertEqual(self.cerrar("mapa"), (0, f"Cerré 4 ventanas de Firefox: {titulos} y 1 más"))
+        self.assertIn("0x9", [v["address"] for v in self.ventanas])
+
+    def test_el_maximo_cuenta_solo_las_que_se_cerrarian(self):
+        for i in range(12):
+            self.ventana(f"0xf{i}", "firefox", "Otra")
+        self.assertEqual(self.cerrar("firefox")[0], 1)
+        self.assertEqual(self.cerrar("youtube")[0], 0)
+        self.assertEqual(len(self.corridos), 1)
+
+    def test_si_hyprctl_falla_a_mitad_dice_cuantas_cerro(self):
+        self.ventana("0x4d", "firefox")
+        self.ventana("0x5e", "firefox")
+        correr, ver = self.ejecutar, {"lista": True}
+
+        def fallar(argv):
+            if len(self.corridos) == 2:
+                raise rh.Fallo("hyprctl terminó con código 1")
+            correr(argv)
+
+        def leer():
+            if self.corridos and not ver["lista"]:
+                raise rh.Fallo("x")
+            return list(self.ventanas)
+        inicial = list(self.ventanas)
+        with mock.patch.object(self, "ejecutar", fallar), mock.patch.object(rh, "leer_ventanas", leer):
+            for se_ve, no_cierran, frase in (
+                    (True, set(), "cerré 2 de 3 ventanas de Firefox y después hyprctl terminó con código 1"),
+                    (True, {"0x4d"}, "cerré 1 de 3 ventanas de Firefox y después hyprctl terminó con código 1"),
+                    (False, set(), "pedí cerrar 2 de 3 ventanas de Firefox, no pude comprobar cuántas se cerraron, "
+                                   "y después hyprctl terminó con código 1")):
+                self.ventanas, self.no_cierran, ver["lista"] = list(inicial), no_cierran, se_ve
+                self.assertEqual(self.cerrar("firefox"), (1, f"Cerrar app: falló, {frase}"))
+
+    def test_sin_ventanas_no_corre_nada(self):
+        for nombre in ("Gimp", "todo", "todas las ventanas", "o"):
+            self.ventana("0x7", "kitty", "todo.md: todas las ventanas")
+            self.assertEqual(self.cerrar(nombre), (
+                1, f"Cerrar app: no lo hice, no hay ninguna ventana de {nombre} abierta"))
+            self.assertEqual(self.corridos, [])
+
+    def test_varias_apps_no_cierra_ninguna(self):
+        self.ventana("0x7", "raro.uno", "Informe")
+        self.ventana("0x8", "raro.dos", "Informe")
+        for nombre in ("raro", "informe"):
+            codigo, frase = self.cerrar(nombre)
+            self.assertEqual((codigo, frase), (
+                1, "Cerrar app: hay varios, repetí la orden con uno: raro.dos, raro.uno"))
+            self.assertEqual(self.corridos, [])
+
+    def test_mas_de_doce_no(self):
+        for i in range(11):
+            self.ventana(f"0xf{i}", "firefox")
+        self.assertEqual(self.cerrar("firefox", simular=True)[0], 0)
+        self.ventana("0xff", "firefox")
+        self.assertEqual(self.cerrar("firefox"), (
+            1, "Cerrar app: no lo hice, Firefox tiene 13 ventanas abiertas y el máximo es 12"))
+        self.assertEqual(self.corridos, [])
+
+    def test_direccion_malformada_no_corre_nada(self):
+        for mala in ('0x1" }) hl.dsp.exit(', "", None, "0x", "1a", "0x1g", "0x1\n"):
+            self.ventanas = self.ventanas[:3]
+            self.ventana(mala, "firefox")
+            codigo, frase = self.cerrar("firefox")
+            self.assertEqual((codigo, self.corridos), (1, []), mala)
+            self.assertIn("dirección que no se entiende", frase)
+
+    def test_lista_de_ventanas_ilegible(self):
+        for error in (mock.Mock(side_effect=rh.Fallo("no se pudo leer la lista de ventanas")),):
+            with mock.patch.object(rh, "leer_ventanas", error):
+                self.assertEqual(self.cerrar("firefox"), (
+                    1, "Cerrar app: falló, no se pudo leer la lista de ventanas"))
+            self.assertEqual(self.corridos, [])
+
+    def test_simular_no_cierra(self):
+        self.ventana("0x4d", "firefox")
+        codigo, salida, _ = self.pedir(llamada("cerrar_app", nombre="firefox"), simular=True)
+        self.assertEqual((codigo, self.corridos, len(self.ventanas)), (0, [], 4))
+        self.assertIn("address:0x1a", salida)
+        self.assertIn("address:0x4d", salida)
+
+    def test_las_que_siguen_abiertas_se_dicen(self):
+        self.ventana("0x4d", "firefox")
+        self.ventana("0x5e", "firefox")
+        self.no_cierran = {"0x4d"}
+        self.assertEqual(self.cerrar("firefox"), (0, (
+            "Cerré 2 de 3 ventanas de Firefox; una sigue abierta, puede estar esperando que guardes")))
+        self.assertEqual(self.cerrar("firefox"), (1, (
+            "Cerrar app: falló, Firefox sigue abierta, puede estar esperando que guardes")))
+        self.ventana("0x6f", "firefox")
+        self.ventana("0x70", "firefox")
+        self.no_cierran = {"0x4d", "0x6f"}
+        self.assertEqual(self.cerrar("firefox"), (0, (
+            "Cerré 1 de 3 ventanas de Firefox; 2 siguen abiertas, pueden estar esperando que guardes")))
+
+    def test_una_direccion_reusada_por_otra_ventana_no_cuenta_como_abierta(self):
+        correr = self.ejecutar
+
+        def reusar(argv):
+            correr(argv)
+            self.ventana("0x1a", "kitty", pid=99)
+        with mock.patch.object(self, "ejecutar", reusar):
+            self.assertEqual(self.cerrar("firefox"), (0, "Cerré Firefox: 1 ventana"))
+
+    def test_si_no_se_puede_volver_a_mirar_lo_dice(self):
+        leidas = iter([list(self.ventanas)])
+
+        def leer():
+            for lista in leidas:
+                return lista
+            raise rh.Fallo("x")
+        with mock.patch.object(rh, "leer_ventanas", leer):
+            self.assertEqual(self.cerrar("firefox"), (
+                0, "Cerrar app: lo pedí, pero no pude comprobar cómo quedó"))
+
+    def test_varias_apps_en_una_orden(self):
+        codigo, salida, _ = self.pedir(llamada("cerrar_app", nombre="Firefox"), llamada("cerrar_app", nombre="Brave"))
+        self.assertEqual((codigo, [v["address"] for v in self.ventanas]), (0, ["0x3c"]))
+
+
+class LeerVentanas(unittest.TestCase):
+    def test_lee_hyprctl_y_avisa_si_no_puede(self):
+        def correr(salida="", error=None):
+            return mock.patch.object(rh.subprocess, "run", side_effect=error, return_value=mock.Mock(stdout=salida))
+        with correr('[{"class": "a"}]') as run:
+            self.assertEqual(rh.leer_ventanas(), [{"class": "a"}])
+            self.assertEqual(run.call_args[0][0], ["hyprctl", "clients", "-j"])
+        for datos in ({"salida": ""}, {"salida": "{}"}, {"salida": "[1]"}, {"error": FileNotFoundError()},
+                      {"error": subprocess.TimeoutExpired("x", 1)}):
+            with correr(**datos), self.assertRaisesRegex(rh.Fallo, "lista de ventanas"):
+                rh.leer_ventanas()
 
 
 class Confirmar(Base):
@@ -1421,7 +1629,7 @@ class ListaDeAcciones(unittest.TestCase):
     def test_programa_prohibido_armado_con_argumentos_se_rechaza(self):
         def preparar(comando, argumento, valor):
             acciones = self.accion(comando, extra=f'[x.argumentos.q]\ndescripcion = "q"\n{argumento}')
-            return rh.Guardia(acciones, [], Path("/nada")).preparar("x", {"q": valor})[1]
+            return rh.Guardia(acciones, [], Path("/nada")).preparar("x", {"q": valor})[1][0]
         libre = 'tipo = "texto"\npatron = ".*"'
         casos = [(["env", "s{q}"], 'tipo = "opcion"\nopciones = ["udo"]', "udo")]
         casos += [(["env", "{q}"], libre, valor) for valor in (
@@ -1430,6 +1638,28 @@ class ListaDeAcciones(unittest.TestCase):
             with self.assertRaisesRegex(rh.Rechazo, "no se permite", msg=caso):
                 preparar(*caso)
         self.assertEqual(preparar(["env", "{q}"], libre, "resumen de su casa"), ["env", "resumen de su casa"])
+
+    def test_se_niega_a_cargar_lo_que_mata_procesos(self):
+        for comando in (["kill", "1"], ["/usr/bin/pkill", "firefox"], ["killall", "firefox"], ["hyprctl", "kill"],
+                        ["env", "pkill", "x"], ["kitty", "-e", "killall x"],
+                        ["hyprctl", "dispatch", "hl.dsp.window.kill()"],
+                        ["hyprctl", "dispatch", 'hl.dsp.exec_cmd("pkill x")'],
+                        ["hyprctl", "dispatch", "hl.dsp.window.signal({ signal = 9 })"],
+                        ["hyprctl", "dispatch", "forcekillactive"]):
+            with self.assertRaisesRegex(rh.ErrorConfig, "a la fuerza", msg=comando):
+                self.accion(comando)
+        with self.assertRaisesRegex(rh.ErrorConfig, "a la fuerza"):
+            self.accion(["env", "{a}"], extra=(
+                '[x.argumentos.a]\ntipo = "opcion"\nopciones = ["kill"]\ndescripcion = "a"'))
+        self.accion(["skillet", "--buscar=kill bill"])
+
+    def test_argumento_ventana_mal_usado_no_carga(self):
+        ventana = '[x.argumentos.v]\ntipo = "ventana"\ndescripcion = "v"\n'
+        self.accion(["ls", "{v}"], extra=ventana)
+        for comando, extra in ((["ls"], ventana), (["ls", "{v}"], ventana + "opcional = true\n"),
+                               (["ls", "{v}", "{w}"], ventana + ventana.replace("argumentos.v", "argumentos.w"))):
+            with self.assertRaisesRegex(rh.ErrorConfig, "ventana|siempre", msg=comando):
+                self.accion(comando, extra=extra)
 
     def test_frases_mal_escritas_no_cargan(self):
         opcional = '\n[x.argumentos.a]\ntipo = "url"\nopcional = true\ndescripcion = "a"\n'
@@ -1518,7 +1748,7 @@ class ListaDeAcciones(unittest.TestCase):
             '[x.argumentos.t]\ntipo = "texto"\npatron = "[a-z{}-]+"\ndescripcion = "t"\n'
             '[x.argumentos.n]\ntipo = "entero"\nminimo = 1\nmaximo = 9\ndescripcion = "n"'))
         guardia = rh.Guardia(acciones, [], Path("/nada"))
-        self.assertEqual(guardia.preparar("x", {"t": "{n}", "n": 3})[1], ["ls", "{n}", "3"])
+        self.assertEqual(guardia.preparar("x", {"t": "{n}", "n": 3})[1][0], ["ls", "{n}", "3"])
         for malos in ({"t": "ABC", "n": 3}, {"t": "-a", "n": 3}, {"t": "a\n", "n": 3},
                       {"t": "a", "n": 10}, {"t": "a", "n": True}, {"t": "a", "n": "3"}):
             with self.assertRaises(rh.Rechazo, msg=malos):

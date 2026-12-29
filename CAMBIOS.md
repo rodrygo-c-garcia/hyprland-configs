@@ -43,6 +43,7 @@ Lo más nuevo va arriba.
 - **Por qué:** pedirle acciones a la compu con palabras ("bajá el brillo", "abrí Firefox y poné YouTube") en lugar de buscar el atajo o el menú.
 - **Qué hace:** se mantiene `Super + Espacio`, se habla y se suelta; también se puede escribir con `rh-asistente pedir "..."`. El servicio `rh-asistente` le manda la orden a Gemini, que elige acciones de una lista propia (`acciones.toml`). Solo corre lo que está en esa lista, sin `sudo`. Suspender espera 5 segundos y se puede cancelar.
 - **Con HyDE:** no modifica nada suyo. Son archivos `rh-*` que su instalador no conoce.
+- **Cerrar apps:** "cerrá Firefox" cierra todas sus ventanas en todos los workspaces, como si se apretara su botón de cerrar. Nunca mata procesos.
 - **Robot:** se llama Pixel y mide 56 × 60 px, con un globo de texto a su izquierda. En reposo no está en pantalla, para no tapar nada. Aparece abajo a la derecha mientras se habla, al apretar `Super + Shift + Espacio` para escribirle y mientras corre una orden; se va solo unos segundos después. Muestra con la cara y un texto qué está haciendo, y toma los colores del wallpaper.
 - **Privacidad:** el micrófono se abre solo mientras se mantiene la tecla. El audio va a Google en ese momento y se borra de la PC.
 - **Aplicar:** guardar una clave de la API de Gemini en `~/.config/rh-asistente/clave` (no está en el repo) y correr `~/.config/hypr/asistente/instalar.sh`.
