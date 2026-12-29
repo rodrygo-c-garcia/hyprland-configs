@@ -452,11 +452,11 @@ rh-asistente eventos                        # cambios de estado, un JSON por lí
 - Un porcentaje es siempre el nivel final. Para "subí el volumen un 10%" se mueve un paso. Si el nivel pedido va en contra de la orden, como subir a menos de lo que hay, no hace nada y lo dice.
 - La respuesta dice el nivel que quedó de verdad, leído después del cambio: `Brillo al 5 %, el mínimo permitido (pediste 2 %)`.
 - **Cerrar una app:** "cerrá Firefox", "cerrá todas las ventanas de Brave", "cerrá Firefox y Brave". Cierra todas las ventanas de esa app, en todos los espacios de trabajo, también en los especiales.
-  - Es como apretar el botón de cerrar de cada ventana: si hay algo sin guardar, la app puede preguntar. A los 3 segundos mira cuáles siguen abiertas y lo dice. Nunca termina un programa a la fuerza.
+  - Es como apretar el botón de cerrar de cada ventana: si hay algo sin guardar, la app puede preguntar. Espera hasta 3 segundos, mira cuáles siguen abiertas y lo dice. Todo el cierre dura unos 10 segundos como mucho. Nunca termina un programa a la fuerza.
   - Busca por el nombre de la app y, si ninguna coincide, por el título de las ventanas. En ese caso cierra solo las que tienen ese título: "cerrá YouTube" cierra la ventana del navegador que lo está mostrando, con todas sus pestañas, y deja las otras.
   - Si coinciden varias apps, no cierra ninguna y las muestra. Si son más de 12 ventanas, tampoco.
   - Si algo falla a mitad de camino, dice cuántas llegó a cerrar.
-  - "Cerrá todo" no hace nada, a propósito.
+  - "Cerrá todo" no hace nada, a propósito. Tampoco sirve un nombre de una sola letra.
 - El robot y las notificaciones muestran una frase corta, y debajo el detalle técnico si la orden falló, se rechazó o era simulada. La terminal agrega el detalle técnico entre corchetes.
 - Si el sistema rechaza una acción, por ejemplo suspender mientras algo lo impide, figura como fallida con el motivo.
 - `pedir` termina con código 0 solo si se hizo todo. Si no entendió, si hay que elegir o si se canceló, termina con 1.
@@ -518,7 +518,7 @@ Después, `systemctl --user restart rh-asistente` y probar con `--simular`. Si l
 
 - Solo corre lo que está en la lista, y revisa cada argumento antes. Lo demás se rechaza y se informa.
 - El asistente no usa un shell para correr los comandos: no sirven `|`, `>`, `&&` ni variables.
-- El servicio no arranca si un comando de la lista nombra `sudo`, `sudo-rs`, `sudoedit`, `pkexec`, `doas`, `su`, `su-rs` o `run0`, ni si usa como argumento, o como primera palabra de uno, `sh`, `bash`, `rbash`, `dash`, `zsh`, `fish`, `ksh`, `csh`, `tcsh` o `busybox`. Tampoco con `kill`, `pkill`, `killall` o `xkill`, que terminan programas a la fuerza.
+- El servicio no arranca si un comando de la lista nombra `sudo`, `sudo-rs`, `sudoedit`, `pkexec`, `doas`, `su`, `su-rs` o `run0`, ni si usa como argumento, o como primera palabra de uno, `sh`, `bash`, `rbash`, `dash`, `zsh`, `fish`, `ksh`, `csh`, `tcsh` o `busybox`. Tampoco con `kill`, `pkill`, `killall` o `xkill`, que terminan programas a la fuerza, ni con `hyprctl`, salvo el comando exacto de `cerrar_app`. Esto protege de errores al escribir la lista, no de alguien que la edite a propósito.
 - Con los argumentos ya puestos, vuelve a mirar cada parte del comando y su primera palabra. Si es uno de esos programas, rechaza la acción. El detalle está al principio de `acciones.toml`.
 - No abre apps cuya línea `Exec` nombre uno de los programas de administrador.
 - Solo abre archivos que están de verdad en la carpeta personal: un enlace a algo de afuera no cuenta.

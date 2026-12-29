@@ -54,6 +54,8 @@ MIN_GRABACION = 0.3      # segundos; menos es un toque sin querer
 MAX_GRABACION = 30
 MAX_AUDIO = 8 << 20      # bytes
 MAX_VENTANAS = 12        # más que eso parece un error al reconocer la app
+LIMITE_CIERRE = 10       # segundos para todo el cierre de una app: mientras tanto esperan las demás órdenes
+ESPERA_COMANDO = 5       # segundos antes de dejar un comando andando solo
 ESPERA_CIERRE = 3        # segundos para que se vayan las ventanas antes de decir cuáles siguen
 CLIP = "rh-asistente-voz-"
 CARPETA_BRILLO = "/sys/class/backlight"
@@ -143,6 +145,11 @@ PROHIBIDOS = {"sudo", "sudo-rs", "sudoedit", "pkexec", "doas", "su", "su-rs", "r
 SHELLS = {"sh", "bash", "rbash", "dash", "zsh", "fish", "ksh", "csh", "tcsh", "busybox"}
 # Terminan un programa sin dejarlo guardar. Las ventanas se cierran con window.close.
 MATAR = {"kill", "pkill", "killall", "xkill", "killwindow", "forcekillactive", "forcekillwindow", "signalwindow"}
+# Lo único que una lista puede pedirle a hyprctl, que además corre programas, mata ventanas y cierra la sesión.
+CERRAR_VENTANA = ["hyprctl", "dispatch", 'hl.dsp.window.close({ window = "address:{%s}" })']
+# No nombran una app: ni «todo», ni el dominio de una clase como org.gnome.Calculator.
+TODO = {"todo", "toda", "todos", "todas"}
+DOMINIOS = {"org", "com", "io", "net", "dev", "app"}
 MARCADOR = re.compile(r"\{(\w+)\}")
 CLAVES_ARGUMENTO = {
     "opcion": {"opciones"}, "entero": {"minimo", "maximo"}, "texto": {"patron"},
@@ -372,6 +379,12 @@ def _revisar_accion(nombre, datos):
     if ventanas and (len(ventanas) > 1 or ventanas[0] not in siempre
                      or not all(any(f"{{{ventanas[0]}}}" in p for p in c) for c in comandos)):
         raise ErrorConfig(f"{nombre}: lleva un solo argumento de tipo ventana, obligatorio y usado en el comando")
+    permitidos = [[p.replace("%s", v) for p in CERRAR_VENTANA] for v in ventanas]
+    opciones = [d["opciones"] for d in argumentos.values() if d["tipo"] == "opcion"]
+    for comando in comandos + opciones:
+        if comando not in permitidos and any("hyprctl" in re.split(r"[^\w-]+", p) for p in comando):
+            raise ErrorConfig(f"{nombre}: con hyprctl solo se pueden cerrar ventanas, con el comando "
+                              "exacto de cerrar_app y un argumento de tipo ventana")
 
     frases = _tabla(datos.get("frase_con", {}), f"{nombre}.frase_con")
     if "frase" in datos:
@@ -526,7 +539,7 @@ def leer_ventanas():
         ventanas = json.loads(salida)
         if isinstance(ventanas, list) and all(isinstance(v, dict) for v in ventanas):
             return ventanas
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         pass
     raise Fallo("no se pudo leer la lista de ventanas")
 
@@ -538,6 +551,8 @@ def buscar_ventanas(nombre, carpetas):
     Recién al final el título, y ahí son solo las que lo tienen.
     """
     dichas = palabras(nombre)
+    if len("".join(dichas)) < 2 or dichas[0] in TODO and set(dichas) <= TODO | {"las", "los", "ventanas", "apps"}:
+        raise Rechazo(f"«{nombre}» no alcanza para saber qué app cerrar")
     por_clase, por_ident = {}, {}
     for ident, _, datos in apps_instaladas(carpetas):
         por_clase.setdefault(datos.get("StartupWMClass", "").casefold(), datos)
@@ -548,19 +563,24 @@ def buscar_ventanas(nombre, carpetas):
         if not clases or ventana.get("mapped") is False:
             continue
         datos = next((d[c.casefold()] for d in (por_clase, por_ident) for c in clases if c.casefold() in d), None)
-        grupo = grupos.setdefault(datos["Name"] if datos else clases[0], ([], set(), []))
+        grupo = grupos.setdefault(imprimible(datos["Name"] if datos else clases[0], 80), ([], set(), []))
         grupo[0].append((ventana.get("address"), ventana.get("pid")))
         grupo[1].update(clases, nombres_de_app(datos) if datos else [])
         grupo[2].append(str(ventana.get("title") or ""))
 
-    # Una letra suelta coincide con casi todo, y «todo» no es una app: puede estar en cualquier título.
-    larga = len("".join(dichas)) > 1
-    con_titulo = larga and dichas[0] not in ("todo", "toda", "todos", "todas")
+    def sin_dominio(clase):
+        inicio, punto, resto = clase.partition(".")
+        return resto if punto and inicio.casefold() in DOMINIOS else clase
+
+    # Estas palabras pueden estar en cualquier título.
+    con_titulo = dichas[0] not in TODO and not set(dichas) <= DOMINIOS
+
     def con_ese_titulo(grupo):
         return [i for i, t in enumerate(grupo[2]) if con_titulo and set(dichas) <= set(palabras(t))]
+
     por_app = (
-        [a for a, g in grupos.items() if dichas and any(es_identificador(dichas, n) for n in g[1])]
-        or [a for a, g in grupos.items() if larga and any(empiezan(dichas, n) for n in g[1])])
+        [a for a, g in grupos.items() if any(es_identificador(dichas, n) for n in g[1])]
+        or [a for a, g in grupos.items() if any(empiezan(dichas, sin_dominio(n)) for n in g[1])])
     halladas = por_app or [a for a, g in grupos.items() if con_ese_titulo(g)]
     if not halladas:
         raise Rechazo(f"no hay ninguna ventana de {nombre} abierta")
@@ -578,23 +598,44 @@ def buscar_ventanas(nombre, carpetas):
     return Ventanas(app, abiertas, titulos)
 
 
-def las_que_quedan(ventanas):
-    """Cuáles siguen abiertas, después de darles tiempo. None si no se pudo mirar."""
-    limite = time.monotonic() + ESPERA_CIERRE
+def las_que_quedan(ventanas, esperadas, fin):
+    """Cuáles siguen abiertas, después de darles tiempo a las esperadas. None si no se pudo mirar."""
+    limite = min(time.monotonic() + ESPERA_CIERRE, fin)
     while True:
         try:
             ahora = {(v.get("address"), v.get("pid")) for v in leer_ventanas()}
         except Fallo:
             return None
         quedan = [v for v in ventanas if v in ahora]
-        if not quedan or time.monotonic() >= limite:
+        if not set(quedan) & set(esperadas) or time.monotonic() >= limite:
             return quedan
         time.sleep(0.2)
 
 
-def esperar_cierre(ventanas):
+def cerrar_ventanas(ventanas, comandos, ejecutor):
+    """Pide cerrar cada una y anota cuáles siguen abiertas."""
+    fin = time.monotonic() + LIMITE_CIERRE
+    for pedidas, (ventana, argv) in enumerate(zip(ventanas.abiertas, comandos)):
+        error = None
+        if time.monotonic() > fin - ESPERA_COMANDO:
+            error = Fallo("Hyprland tarda demasiado")
+        else:
+            try:
+                if ejecutor(argv):  # sigue en marcha
+                    error = Fallo("hyprctl no responde")
+            except Fallo as fallo:
+                error = fallo
+        if error:
+            quedan = las_que_quedan(ventanas.abiertas, [ventana], fin)
+            if quedan is not None and ventana not in quedan:
+                continue  # ya se había ido, por ejemplo al cerrarse otra
+            raise cierre_a_medias(ventanas, pedidas, error, fin) if pedidas else error
+    esperar_cierre(ventanas, fin)
+
+
+def esperar_cierre(ventanas, fin):
     """Anota cuáles siguen abiertas: hyprctl dice ok aunque la app pregunte si guardar."""
-    ventanas.quedan = las_que_quedan(ventanas.abiertas)
+    ventanas.quedan = las_que_quedan(ventanas.abiertas, ventanas.abiertas, fin)
     if ventanas.quedan is None:
         return
     cuantas = len(ventanas.quedan)
@@ -605,13 +646,13 @@ def esperar_cierre(ventanas):
                     "pueden estar esperando que guardes")
 
 
-def cierre_a_medias(ventanas, pedidas, error):
+def cierre_a_medias(ventanas, pedidas, error, fin):
     """El error cuando falla el comando después de haber pedido cerrar algunas."""
     total = f"{len(ventanas.abiertas)} ventanas de {ventanas.app}"
-    quedan = las_que_quedan(ventanas.abiertas[:pedidas])
+    quedan = las_que_quedan(ventanas.abiertas, ventanas.abiertas[:pedidas], fin)
     if quedan is None:
         return Fallo(f"pedí cerrar {pedidas} de {total}, no pude comprobar cuántas se cerraron, y después {error}")
-    return Fallo(f"cerré {pedidas - len(quedan)} de {total} y después {error}")
+    return Fallo(f"cerré {len(ventanas.abiertas) - len(quedan)} de {total} y después {error}")
 
 
 def ruta_directa(nombre, casa):
@@ -941,7 +982,7 @@ def ejecutar(argv):
     if not abre:
         lector.start()
     try:
-        codigo = proceso.wait(timeout=5)
+        codigo = proceso.wait(timeout=ESPERA_COMANDO)
     except subprocess.TimeoutExpired:
         return "sigue en marcha"
     if codigo:
@@ -1694,13 +1735,10 @@ class Servicio:
             self._emitir("ejecutando", id=orden.id, accion=nombre)
             detalle = ""
             ventanas = next((v for v in valores.values() if isinstance(v, Ventanas)), None)
-            for hechos, argv in enumerate(comandos):
-                try:
-                    detalle = self._ejecutor(argv) or ""
-                except Fallo as error:
-                    raise (cierre_a_medias(ventanas, hechos, error) if hechos else error) from None
             if ventanas:
-                esperar_cierre(ventanas)
+                cerrar_ventanas(ventanas, comandos, self._ejecutor)
+            else:
+                detalle = self._ejecutor(comandos[0]) or ""
         finally:
             orden.terminar()
         return "hecho", detalle, accion.relato(valores, legibles)

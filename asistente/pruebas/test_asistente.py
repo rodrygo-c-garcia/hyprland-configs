@@ -761,11 +761,90 @@ class Cerrar(Base):
                 self.assertEqual(self.cerrar("firefox"), (1, f"Cerrar app: falló, {frase}"))
 
     def test_sin_ventanas_no_corre_nada(self):
-        for nombre in ("Gimp", "todo", "todas las ventanas", "o"):
-            self.ventana("0x7", "kitty", "todo.md: todas las ventanas")
+        self.assertEqual(self.cerrar("Gimp"), (
+            1, "Cerrar app: no lo hice, no hay ninguna ventana de Gimp abierta"))
+        self.assertEqual(self.corridos, [])
+
+    def test_todo_y_los_nombres_de_una_letra_no_son_una_app(self):
+        for clase in ("todoist", "org.x.Todo", "x", "kitty"):
+            self.ventana("0x7", clase, "todo.md: todas las ventanas")
+        for nombre in ("todo", "Toda", "todos", "todas", "todas las ventanas", "x", "?"):
+            self.assertEqual(self.cerrar(nombre), (
+                1, f"Cerrar app: no lo hice, «{nombre}» no alcanza para saber qué app cerrar"))
+            self.assertEqual(self.corridos, [])
+        self.assertEqual(self.cerrar("todoist"), (0, "Cerré todoist: 1 ventana"))
+
+    def test_el_dominio_de_la_clase_solo_no_alcanza(self):
+        self.ventana("0x7", "io.github.editor", "example.com")
+        for nombre in ("org", "com", "io", "or"):
             self.assertEqual(self.cerrar(nombre), (
                 1, f"Cerrar app: no lo hice, no hay ninguna ventana de {nombre} abierta"))
             self.assertEqual(self.corridos, [])
+        self.assertEqual(self.cerrar("github editor")[0], 0)
+        self.assertEqual(self.cerrar("org.gnome.Calculator")[0], 0)
+
+    def test_la_clase_no_altera_la_terminal(self):
+        self.ventana("0x7", "evil\x1b[31mapp\nX")
+        self.ventana("0x8", "evil\x1b[31mapp\nY")
+        varias = self.cerrar("evil")[1]
+        self.ventanas.pop()
+        frase = self.cerrar("evil")[1]
+        for texto in (varias, frase):
+            self.assertTrue(texto.isprintable(), repr(texto))
+        self.assertIn("Cerré evil", frase)
+
+    def test_cierre_en_cascada_sigue_con_las_demas(self):
+        self.ventana("0x4d", "firefox")
+        self.ventana("0x5e", "firefox")
+
+        def cascada(argv):
+            self.corridos.append(argv)
+            if "0x4d" in argv[2]:
+                raise rh.Fallo("hyprctl terminó con código 1")
+            se_van = ("0x1a", "0x4d") if "0x1a" in argv[2] else ("0x5e",)
+            self.ventanas = [v for v in self.ventanas if v["address"] not in se_van]
+        with mock.patch.object(self, "ejecutar", cascada):
+            self.assertEqual(self.cerrar("firefox"), (0, "Cerré Firefox: 3 ventanas"))
+        self.assertEqual(len(self.corridos), 3)
+
+    def test_en_cascada_y_despues_falla_cuenta_todas_las_que_se_fueron(self):
+        self.ventana("0x4d", "firefox")
+        self.ventana("0x5e", "firefox")
+
+        def cascada(argv):
+            if self.corridos:
+                raise rh.Fallo("hyprctl terminó con código 1")
+            self.corridos.append(argv)
+            self.ventanas = [v for v in self.ventanas if v["address"] not in ("0x1a", "0x4d")]
+        with mock.patch.object(self, "ejecutar", cascada):
+            self.assertEqual(self.cerrar("firefox"), (1, (
+                "Cerrar app: falló, cerré 2 de 3 ventanas de Firefox y después hyprctl terminó con código 1")))
+
+    def test_si_hyprctl_se_cuelga_no_insiste(self):
+        for i in range(11):
+            self.ventana(f"0xf{i}", "firefox")
+
+        def colgado(argv):
+            self.corridos.append(argv)
+            return "sigue en marcha"
+        with mock.patch.object(self, "ejecutar", colgado):
+            self.assertEqual(self.cerrar("firefox"), (1, "Cerrar app: falló, hyprctl no responde"))
+        self.assertEqual(len(self.corridos), 1)
+
+    def test_hay_un_limite_para_todo_el_cierre(self):
+        for i in range(11):
+            self.ventana(f"0xf{i:02}", "firefox")
+        correr = self.ejecutar
+
+        def lento(argv):
+            time.sleep(0.05)
+            correr(argv)
+        with (mock.patch.object(self, "ejecutar", lento), mock.patch.object(rh, "ESPERA_COMANDO", 0, create=True),
+              mock.patch.object(rh, "LIMITE_CIERRE", 0.12, create=True)):
+            codigo, frase = self.cerrar("firefox")
+        self.assertEqual(codigo, 1)
+        self.assertRegex(frase, r"cerré [1-3] de 12 ventanas de Firefox y después Hyprland tarda demasiado")
+        self.assertLess(len(self.corridos), 5)
 
     def test_varias_apps_no_cierra_ninguna(self):
         self.ventana("0x7", "raro.uno", "Informe")
@@ -853,7 +932,7 @@ class LeerVentanas(unittest.TestCase):
         with correr('[{"class": "a"}]') as run:
             self.assertEqual(rh.leer_ventanas(), [{"class": "a"}])
             self.assertEqual(run.call_args[0][0], ["hyprctl", "clients", "-j"])
-        for datos in ({"salida": ""}, {"salida": "{}"}, {"salida": "[1]"}, {"error": FileNotFoundError()},
+        for datos in ({"salida": ""}, {"salida": "{}"}, {"salida": "[1]"}, {"salida": "[" * 200_000}, {"error": FileNotFoundError()},
                       {"error": subprocess.TimeoutExpired("x", 1)}):
             with correr(**datos), self.assertRaisesRegex(rh.Fallo, "lista de ventanas"):
                 rh.leer_ventanas()
@@ -1652,6 +1731,27 @@ class ListaDeAcciones(unittest.TestCase):
             self.accion(["env", "{a}"], extra=(
                 '[x.argumentos.a]\ntipo = "opcion"\nopciones = ["kill"]\ndescripcion = "a"'))
         self.accion(["skillet", "--buscar=kill bill"])
+
+    def test_hyprctl_solo_para_cerrar_ventanas(self):
+        ventana = '[x.argumentos.v]\ntipo = "ventana"\ndescripcion = "v"\n'
+        cerrar = 'hl.dsp.window.close({ window = "address:{v}" })'
+        self.accion(["hyprctl", "dispatch", cerrar], extra=ventana)
+        for comando in (['hyprctl', 'dispatch', 'hl["dsp"].window["ki" .. "ll"]()'],
+                        ["hyprctl", "--batch", "dispatch killactive"], ["hyprctl", "dispatch", "exec foot"],
+                        ["hyprctl", "eval", "x"], ["hyprctl", "dispatch", "hl.dsp.exit()"], ["hyprctl", "reload"],
+                        ["/usr/bin/hyprctl", "dispatch", cerrar], ["env", "hyprctl", "dispatch", cerrar],
+                        ["kitty", "-e", "hyprctl reload"], ["hyprctl", "dispatch", cerrar, "x"],
+                        ["hyprctl", "dispatch", cerrar.replace("close", "move")]):
+            for extra in (ventana, ""):
+                completo = comando if any("{v}" in p for p in comando) or not extra else [*comando, "{v}"]
+                if extra or "{v}" not in "".join(completo):
+                    with self.assertRaisesRegex(rh.ErrorConfig, "con hyprctl solo", msg=completo):
+                        self.accion(completo, extra=extra)
+        with self.assertRaisesRegex(rh.ErrorConfig, "con hyprctl solo"):  # otro tipo no sale del sistema
+            self.accion(["hyprctl", "dispatch", cerrar], extra=ventana.replace('"ventana"', '"url"'))
+        with self.assertRaisesRegex(rh.ErrorConfig, "con hyprctl solo"):
+            self.accion(["env", "{a}"], extra=(
+                '[x.argumentos.a]\ntipo = "opcion"\nopciones = ["hyprctl"]\ndescripcion = "a"'))
 
     def test_argumento_ventana_mal_usado_no_carga(self):
         ventana = '[x.argumentos.v]\ntipo = "ventana"\ndescripcion = "v"\n'

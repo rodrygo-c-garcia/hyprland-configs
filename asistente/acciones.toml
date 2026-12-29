@@ -36,7 +36,10 @@
 #   - como argumento, o como primera palabra de uno: sh, bash, rbash, dash, zsh, fish,
 #     ksh, csh, tcsh o busybox
 #   - igual que los anteriores, lo que termina programas a la fuerza: kill, pkill, killall,
-#     xkill. En una expresión de Hyprland (hl.…) tampoco window.kill ni window.signal
+#     xkill
+#   - hyprctl, salvo el comando exacto de cerrar_app con un argumento de tipo ventana
+# Esto protege de errores al escribir la lista y de lo que responda Gemini. No protege de
+# alguien que la edite a propósito: quien puede editarla ya puede correr lo que quiera.
 # Con los argumentos ya puestos se vuelve a mirar cada parte del comando, entera y su
 # primera palabra: si es uno de esos programas, esa acción se rechaza. No se miran las
 # demás palabras, ni las direcciones web, ni la primera palabra de un archivo hallado.
