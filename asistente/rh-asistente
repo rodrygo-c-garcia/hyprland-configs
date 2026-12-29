@@ -174,7 +174,7 @@ class Accion:
             return None
         try:
             return _completar(plantilla, legibles, valores)
-        except Fallo:
+        except Exception:  # la acción ya corrió: pase lo que pase acá, se tiene que anotar
             return f"{titulo(self.nombre)}: lo pedí, pero no pude comprobar cómo quedó"
 
     def anuncio(self, segundos, legibles=None):
@@ -359,6 +359,9 @@ def _revisar_accion(nombre, datos):
         if argumento not in argumentos or argumento in siempre:
             raise ErrorConfig(f"{nombre}.frase_con.{argumento}: tiene que ser un argumento opcional")
         _revisar_frase(f"{nombre}.frase_con.{argumento}", frase_con, siempre | {argumento} | set(LECTURAS))
+    con_nivel = any(set(LECTURAS) & set(MARCADOR.findall(f)) for f in [datos.get("frase", ""), *frases.values()])
+    if con_nivel and argumentos.get("porcentaje", {}).get("tipo", "entero") != "entero":
+        raise ErrorConfig(f"{nombre}.porcentaje: tiene que ser de tipo entero, porque la frase muestra el nivel")
     return Accion(nombre, datos["descripcion"], datos["nivel"], argumentos, datos.get("comando"), segun, con,
                   datos.get("frase"), frases, datos.get("frase_cuenta"))
 
@@ -631,8 +634,10 @@ def revisar_sentido(accion, direccion, porcentaje):
         raise Rechazo(str(error)) from None
     final = porcentaje
     if accion == "brillo" and direccion == "bajar":  # por debajo del piso quedaría en el piso
-        maximo = _leer_pantalla("max_brightness")[0]
-        final = max(porcentaje, round(100 * _piso(maximo) / maximo))
+        leido = _leer_pantalla("max_brightness")
+        if not leido:
+            raise Rechazo("no encontré una pantalla con brillo regulable")
+        final = max(porcentaje, round(100 * _piso(leido[0]) / leido[0]))
     if final < actual if direccion == "subir" else final > actual:
         raise Rechazo(f"está al {actual} % y {direccion} al {porcentaje} % lo "
                       f"{'bajaría' if direccion == 'subir' else 'subiría'}")
@@ -659,7 +664,9 @@ class Guardia:
         valores = {}
         for argumento, datos in accion.argumentos.items():
             valor = argumentos.get(argumento)
-            if valor is None or (valor == "" and datos.get("opcional")):
+            # Un número vacío no es lo mismo que no mandarlo: lo rechaza _revisar().
+            vacio = datos["tipo"] != "entero" and (valor is None or (valor == "" and datos.get("opcional")))
+            if argumento not in argumentos or vacio:
                 if datos.get("opcional"):
                     continue
                 raise Rechazo(f"falta {argumento}")
@@ -1080,7 +1087,7 @@ def frase(resultado):
 class Orden:
     """Una orden en curso, que se puede cancelar entre acción y acción."""
 
-    def __init__(self, ident, notificar=None):
+    def __init__(self, ident, notificar):
         self.id = ident
         self.notificar = notificar
         self.cancelada = threading.Event()
@@ -1145,7 +1152,10 @@ class Servicio:
 
     def serializar(self, datos):
         texto = json.dumps(datos, ensure_ascii=False).encode("utf-8", "replace").decode()
-        return texto.replace(self._clave, "[clave]") if self._clave else texto
+        if not self._clave:
+            return texto
+        # titulo() y las direcciones web cambian las mayúsculas, y titulo() también los guiones bajos.
+        return re.sub(re.escape(self._clave).replace("_", "[_ ]"), "[clave]", texto, flags=re.IGNORECASE)
 
     def _emitir(self, estado, **datos):
         with self._candado:
@@ -1403,6 +1413,7 @@ class Servicio:
         texto es None si la orden llega hablada; en ese caso se usa lo que oyó Gemini.
         notificar() muestra la cuenta regresiva si no hay un robot que lo haga.
         """
+        notificar = notificar or (lambda aviso: self._notificar(imprimible(texto or "", 100), aviso))
         with self._candado:
             self._ultima += 1
             orden = self._ordenes[self._ultima] = Orden(self._ultima, notificar)
@@ -1494,7 +1505,7 @@ class Servicio:
             def aviso(segundos):
                 return f"{accion.anuncio(segundos, legibles)}. Para cancelar: rh-asistente cancelar"
             avisar({"tipo": "aviso", "texto": aviso(CUENTA_REGRESIVA)})
-            falta_notificar = orden.notificar is not None
+            falta_notificar = True
             for restan in range(CUENTA_REGRESIVA, 0, -1):
                 # En cada segundo: al robot lo pueden tapar en medio de la cuenta.
                 if falta_notificar and orden.notificar(aviso(restan)):

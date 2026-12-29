@@ -426,7 +426,7 @@ HyDE no conoce estos archivos, así que no los toca al actualizar.
 
 - El micrófono está abierto solo mientras se mantiene la tecla. Si se mantiene más de 30 segundos, corta solo y envía lo grabado.
 - Un toque de menos de 0,3 segundos se ignora.
-- El [robot](#robot-en-pantalla) muestra lo que entendió y lo que hizo. Si el robot no está en marcha, lo muestra una notificación. Si la orden es suspender, avisa cómo cancelarla.
+- El [robot](#robot-en-pantalla) muestra lo que entendió y lo que hizo. Si el robot no está en marcha, lo muestra una notificación. La cuenta regresiva de suspender se avisa siempre, también si la orden fue escrita, con cómo cancelarla.
 - Apretar la tecla durante la cuenta regresiva de suspender no la cancela. Para eso están el botón **Cancelar** del robot y `rh-asistente cancelar`.
 - Con la sesión bloqueada o la PC suspendida, la tecla no puede abrir el micrófono. Si la sesión se bloquea mientras se la mantiene, soltarla lo cierra igual y envía lo grabado.
 - Para apagar las notificaciones: `systemctl --user edit rh-asistente`, agregar `Environment=RH_ASISTENTE_AVISOS=0` debajo de `[Service]` y reiniciar el servicio.
@@ -480,7 +480,7 @@ Se va unos 4 segundos después de terminar. Un error queda 12 segundos, o hasta 
 - **Esconderlo:** `Esc`, el atajo o clic en el robot. En un error, también **Descartar**. Con una orden en curso se cierra solo el panel.
 - **Al hablar** el panel se abre sin quitarle el teclado a la ventana en uso. Para usar `Esc` ahí, primero pasar el mouse por el panel o usar el atajo.
 - **Tenerlo siempre a la vista:** `systemctl --user edit rh-asistente-robot`, agregar debajo de `[Service]` una línea `ExecStart=` vacía y otra `ExecStart=%h/.local/bin/rh-asistente-robot --siempre-visible`, y reiniciarlo.
-- **Pantalla completa:** el robot se esconde detrás de la ventana y su atajo no hace nada. Mientras está tapado vuelven las notificaciones, también la de la cuenta regresiva de una orden por voz, que dice cómo cancelarla.
+- **Pantalla completa:** el robot se esconde detrás de la ventana y su atajo no hace nada. Mientras está tapado vuelven las notificaciones, también la de la cuenta regresiva, que dice cómo cancelarla.
 - **Notificaciones:** mientras el robot está en marcha, el asistente no manda, porque el robot aparece solo. Si se lo para o queda tapado, vuelven.
 - **Colores:** salen del fondo de pantalla, de `~/.cache/hyde/wall.dcol`, y cambian con él. Si no se puede leer o el texto quedaría poco legible, usa los del diseño original. El ámbar y el rojo no siguen al fondo.
 - **Movimiento:** se apaga con `gsettings set org.gnome.desktop.interface enable-animations false`, que vale para todas las apps GTK.

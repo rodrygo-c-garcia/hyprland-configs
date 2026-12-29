@@ -277,6 +277,26 @@ class Ordenes(Base):
         self.assertEqual(self.ajustar("brillo", direccion="bajar", porcentaje=2)[0], 1)
         self.assertEqual(self.corridos, [])
 
+    def test_porcentaje_vacio_no_se_ignora(self):
+        for vacio in ("", None):
+            self.assertEqual(self.ajustar("brillo", direccion="bajar", porcentaje=vacio)[0], 1)
+            self.assertEqual(self.corridos, [])
+            self.assertEqual(self.ajustar("brillo", direccion=vacio, porcentaje=60)[0], 0)
+
+    def test_pantalla_que_desaparece_entre_lecturas(self):
+        leer = rh._leer_pantalla
+        with mock.patch.object(rh, "_leer_pantalla", lambda *a: leer(*a) if len(a) == 2 else None):
+            codigo, frase = self.ajustar("brillo", direccion="bajar", porcentaje=10)
+        self.assertEqual((codigo, self.corridos), (1, []))
+        self.assertEqual(frase, "Brillo: no lo hice, no encontré una pantalla con brillo regulable")
+
+    def test_lo_ejecutado_se_anota_aunque_falle_la_frase(self):
+        with mock.patch.dict(rh.LECTURAS, brillo_actual=mock.Mock(side_effect=ValueError)):
+            codigo, salida, _ = self.pedir(llamada("brillo", porcentaje=60), llamada("volumen", direccion="subir"))
+        self.assertEqual((codigo, len(self.corridos)), (0, 2))
+        self.assertIn("Brillo: lo pedí, pero no pude comprobar cómo quedó", salida)
+        self.assertEqual([l["accion"] for l in self.historial()[0]["llamadas"]], ["brillo", "volumen"])
+
     def test_sin_nivel_actual_no_se_arriesga(self):
         self.sonido = ""
         self.assertEqual(self.ajustar("volumen", direccion="subir", porcentaje=80),
@@ -777,6 +797,12 @@ class Privacidad(Base):
         self.assertGreater(len(todo), 10)
         self.assertNotIn(CLAVE, "\n".join(todo))
 
+    def test_la_clave_se_tapa_aunque_cambien_las_mayusculas(self):
+        self.pedir(llamada(CLAVE), llamada("abrir_web", url=f"https://{CLAVE}.com/"))
+        for variante in (CLAVE.lower(), CLAVE.capitalize().replace("_", " ")):
+            tapado = self.servicio.serializar(f"a {variante} b")
+            self.assertEqual(tapado, '"a [clave] b"')
+
     def test_clave_mal_formada_no_se_muestra(self):
         self.rutas.clave.write_text("clave\nrara")
         codigo, salida, errores = self.pedir()
@@ -1012,6 +1038,16 @@ class Voz(Base):
         self.assertEqual(len(self.avisos), 2)
         self.assertEqual(self.avisos[0][0], "«suspendete»")
         self.assertIn("rh-asistente cancelar", self.avisos[0][1])
+
+    def test_la_cuenta_de_una_orden_escrita_se_avisa_si_no_hay_robot_a_la_vista(self):
+        self.pedir(llamada("suspender"), texto="suspendete")
+        self.assertEqual(self.avisos, [
+            ("«suspendete»", "Suspendo en 5 segundos. Para cancelar: rh-asistente cancelar")])
+        self.avisos.clear()
+        cola = self.servicio.suscribir(lambda: True)  # un robot a la vista
+        self.pedir(llamada("suspender"), texto="suspendete")
+        self.servicio.desuscribir(cola)
+        self.assertEqual(self.avisos, [])
 
     def test_por_texto_no_hay_aviso(self):
         self.pedir(llamada("brillo", direccion="bajar"))
@@ -1399,6 +1435,14 @@ class ListaDeAcciones(unittest.TestCase):
                 self.accion(["ls"], extra=extra)
         self.accion(["ls"], extra='frase = "Listé, brillo {brillo_actual}"\nfrase_cuenta = "En {cuenta}"'
                     + opcional + '[x.frase_con]\na = "Abrí {a}"')
+
+    def test_el_nivel_en_la_frase_pide_un_porcentaje_entero(self):
+        texto = '[x.argumentos.porcentaje]\ntipo = "texto"\npatron = ".*"\ndescripcion = "a"\n'
+        opcional = texto + 'opcional = true\n[x.frase_con]\nporcentaje = "{volumen_actual}"'
+        for extra in ('frase = "{brillo_actual}"\n' + texto, opcional):
+            with self.assertRaisesRegex(rh.ErrorConfig, "entero"):
+                self.accion(["ls"], extra=extra)
+        self.accion(["ls"], extra='frase = "Listo"\n' + texto)
 
     def test_accion_sin_frase_tiene_una_por_defecto(self):
         accion = self.accion(["ls"], nivel="confirmar")["x"]
