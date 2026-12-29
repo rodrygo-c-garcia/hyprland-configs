@@ -35,7 +35,7 @@ Para subir cambios desde esta PC hace falta una clave SSH en GitHub y cambiar la
 
 ## 4. Adaptar lo que depende de la máquina
 
-- **Monitores:** en `hyprland.lua`, la línea `hl.monitor` es de la notebook original. Cambiarla por los datos de esta PC, o por los que tenía en la copia.
+- **Monitores:** en `hyprland.lua`, las líneas `hl.monitor` y el bucle de `hl.workspace_rule` son de la notebook original. Cambiarlos por los datos de esta PC, o por los que tenía en la copia.
 - **Ajustes propios de esta PC:** comparar la copia con lo nuevo (`hyprland.lua`, `keybinds-user.lua`, `hypridle.conf`) y preguntar qué conservar.
 - **KDE Connect:** `hyprland.lua` lo inicia. Si no está instalado, quitar esa línea.
 - **Sección Hardware de `AGENTS.md`:** describe la notebook original.

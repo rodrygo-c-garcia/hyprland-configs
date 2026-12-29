@@ -52,7 +52,12 @@ end
 
 -- See https://wiki.hypr.land/Configuring/Monitors/
 hl.monitor({ output = "eDP-1", mode = "1920x1080@60", position = "1920x0", scale = 1 })
--- hl.monitor({ output = "HDMI-A-1", mode = "1360x768@60", position = "1920x0", scale = 1 })
+hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@74.97", position = "3840x0", scale = 1 })
+
+-- Workspaces por monitor. Sin el externo, Hyprland los pasa todos a la notebook.
+for ws, output in pairs({ ["1"] = "eDP-1", ["2"] = "HDMI-A-1", ["3"] = "HDMI-A-1", ["4"] = "HDMI-A-1", ["5"] = "eDP-1" }) do
+	hl.workspace_rule({ workspace = ws, monitor = output })
+end
 
 hl.config({
 	input = {

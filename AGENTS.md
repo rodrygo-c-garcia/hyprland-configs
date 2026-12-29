@@ -77,7 +77,7 @@ Siempre con `./install.sh -r -m`. Sin `-m` vuelven los temas borrados. Pasos com
 
 - **GPU**: AMD Barcelo integrada (`amdgpu`). No hay NVIDIA.
 - **eDP-1** (notebook): 1920x1080@60, posición `1920x0`, configurado en `hyprland.lua`.
-- **HDMI-A-1** (externo): sin configurar. Hyprland lo ubica en `3840x0` a 60 Hz; soporta 74.97 Hz.
+- **HDMI-A-1** (externo): 1920x1080@74.97, posición `3840x0`, configurado en `hyprland.lua`. Tiene los workspaces 2, 3 y 4; la notebook, el 1 y el 5.
 
 ## Shell
 

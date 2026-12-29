@@ -168,13 +168,13 @@ Hay más ejemplos en `~/.local/share/hypr/lua/window_rules.lua`.
 ### Monitores
 
 ```lua
-hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@75", position = "3840x0", scale = 1 })
+hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@74.97", position = "3840x0", scale = 1 })
 ```
 
 | Monitor | Estado actual |
 |---|---|
 | `eDP-1` (notebook) | 1920x1080 a 60 Hz en `1920x0`, configurado en `hyprland.lua` |
-| `HDMI-A-1` (externo) | Sin configurar: Hyprland lo ubica en `3840x0` a 60 Hz. Soporta 74.97 Hz |
+| `HDMI-A-1` (externo) | 1920x1080 a 74.97 Hz en `3840x0`, a la derecha de la notebook. Configurado en `hyprland.lua` |
 
 `hyprctl monitors` muestra los monitores conectados y sus modos.
 
@@ -183,6 +183,8 @@ hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@75", position = "3840x0", sc
 ```lua
 hl.workspace_rule({ workspace = "1", monitor = "eDP-1" })
 ```
+
+Hoy: 1 y 5 en la notebook; 2, 3 y 4 en el externo. Se cambia en el bucle de `hl.workspace_rule` de `hyprland.lua`. Sin el externo, todos pasan a la notebook.
 
 ### Iniciar un programa con la sesión
 

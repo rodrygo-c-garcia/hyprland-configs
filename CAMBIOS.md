@@ -33,6 +33,12 @@ ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && g
 
 Lo más nuevo va arriba.
 
+### 2026-12-29 · Monitor externo a 75 Hz y workspaces fijos
+
+- **Por qué:** sin configurar, Hyprland usaba el externo a 60 Hz aunque soporta 74.97, y los workspaces no tenían un monitor asignado.
+- **Qué hace:** en `hyprland.lua`, fija el modo de `HDMI-A-1`, deja los workspaces 1 y 5 en la notebook y los 2, 3 y 4 en el externo.
+- **Aplicar:** **no copiarlo tal cual en otra PC.** Depende de sus monitores: ver `hyprctl monitors` y el paso 4 de `OTRA-PC.md`.
+
 ### 2026-12-29 · `rofi-adaptativo`: rofi ordena las apps por uso reciente
 
 - **Por qué:** rofi ordena por cantidad de aperturas, pero nunca descuenta. Una app de uso diario quedaba detrás de otras que se usaron mucho antes, y fuera de las 6 que muestra el menú.
