@@ -486,8 +486,8 @@ def nombres_de_app(datos):
     return [v for c, v in datos.items() if c == "Name" or c.startswith("Name[es")]
 
 
-def buscar_app(nombre, carpetas, solo_navegadores=False):
-    """Ruta del .desktop que corresponde al nombre dicho."""
+def apps_que_coinciden(nombre, carpetas, solo_navegadores=False):
+    """{nombre: (ruta, datos)} de las apps instaladas que corresponden a lo dicho."""
     dicho, dichas = normalizar(nombre), palabras(nombre)
     iguales, por_id, parecidas = {}, {}, {}
     for ident, ruta, datos in apps_instaladas(carpetas):
@@ -501,7 +501,12 @@ def buscar_app(nombre, carpetas, solo_navegadores=False):
             por_id.setdefault(datos["Name"], hallada)
         if dichas and any(map(lambda n: empiezan(dichas, n), nombres)):
             parecidas.setdefault(datos["Name"], hallada)
-    halladas = iguales or por_id or parecidas
+    return iguales or por_id or parecidas
+
+
+def buscar_app(nombre, carpetas, solo_navegadores=False):
+    """Ruta del .desktop que corresponde al nombre dicho."""
+    halladas = apps_que_coinciden(nombre, carpetas, solo_navegadores)
     if not halladas:
         raise Rechazo(f"no encontré {'el navegador' if solo_navegadores else 'la app'} «{nombre}»")
     if len(halladas) > 1:
@@ -548,7 +553,8 @@ def buscar_ventanas(nombre, carpetas):
     """Las ventanas de lo que se nombró, en cualquier espacio de trabajo.
 
     Primero vale el nombre o la clase exactos, después una parte: ahí son todas las de esa app.
-    Recién al final el título, y ahí son solo las que lo tienen.
+    Recién al final el título, y ahí son solo las que lo tienen. Si se nombró una app instalada
+    que no tiene ventanas no se sigue buscando: sería cerrar otra.
     """
     dichas = palabras(nombre)
     if len("".join(dichas)) < 2 or dichas[0] in TODO and set(dichas) <= TODO | {"las", "los", "ventanas", "apps"}:
@@ -578,9 +584,13 @@ def buscar_ventanas(nombre, carpetas):
     def con_ese_titulo(grupo):
         return [i for i, t in enumerate(grupo[2]) if con_titulo and set(dichas) <= set(palabras(t))]
 
-    por_app = (
-        [a for a, g in grupos.items() if any(es_identificador(dichas, n) for n in g[1])]
-        or [a for a, g in grupos.items() if any(empiezan(dichas, sin_dominio(n)) for n in g[1])])
+    por_app = [a for a, g in grupos.items() if any(es_identificador(dichas, n) for n in g[1])]
+    if not por_app:
+        por_app = [a for a, g in grupos.items() if any(empiezan(dichas, sin_dominio(n)) for n in g[1])]
+        instaladas = [imprimible(a, 80) for a in apps_que_coinciden(nombre, carpetas)]
+        if instaladas and not set(instaladas) & set(por_app):
+            cual = instaladas[0] if len(instaladas) == 1 else nombre
+            raise Rechazo(f"no hay ninguna ventana de {cual} abierta")
     halladas = por_app or [a for a, g in grupos.items() if con_ese_titulo(g)]
     if not halladas:
         raise Rechazo(f"no hay ninguna ventana de {nombre} abierta")

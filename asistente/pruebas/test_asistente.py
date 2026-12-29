@@ -711,6 +711,23 @@ class Cerrar(Base):
         self.ventana("0x5e", "firefox", "YouTube")
         self.assertEqual(self.cerrar("firefox"), (0, "Cerré Firefox: 2 ventanas"))
 
+    def test_una_app_instalada_sin_ventanas_no_cierra_otra_por_el_titulo(self):
+        self.app("firefox-beta", "Navegador Beta")
+        self.app("navegador-dos", "Navegador Dos")
+        self.app("raiz", "Editor Raíz", exec_="pkexec editor")
+        self.ventanas = self.ventanas[1:]  # Firefox cerrado; Brave dice "Ofertas de Firefox"
+        self.ventana("0x7", "kitty", "Navegador y editor raíz")
+        for nombre, app in (("Firefox", "Firefox"), ("firef", "Firefox"), ("editor raíz", "Editor Raíz"),
+                            ("navegador", "navegador")):  # varias instaladas
+            self.assertEqual(self.cerrar(nombre), (
+                1, f"Cerrar app: no lo hice, no hay ninguna ventana de {app} abierta"))
+            self.assertEqual(self.corridos, [])
+        self.ventana("0x8", "firefox-nightly-raro")  # tampoco otra que empieza igual
+        self.assertEqual(self.cerrar("Firefox")[0], 1)
+        self.assertEqual(self.corridos, [])
+        self.assertEqual(self.cerrar("Ofertas"), (0, "Cerré 1 ventana de Brave: «Ofertas de Firefox»"))
+        self.assertEqual(self.corridos, [self.orden("0x2b")])
+
     def test_varias_por_el_titulo(self):
         for i in range(4):
             self.ventana(f"0x7{i}", "firefox", f"Mapa {i} " + "x" * 80)

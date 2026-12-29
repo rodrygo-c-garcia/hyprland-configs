@@ -453,7 +453,7 @@ rh-asistente eventos                        # cambios de estado, un JSON por lí
 - La respuesta dice el nivel que quedó de verdad, leído después del cambio: `Brillo al 5 %, el mínimo permitido (pediste 2 %)`.
 - **Cerrar una app:** "cerrá Firefox", "cerrá todas las ventanas de Brave", "cerrá Firefox y Brave". Cierra todas las ventanas de esa app, en todos los espacios de trabajo, también en los especiales.
   - Es como apretar el botón de cerrar de cada ventana: si hay algo sin guardar, la app puede preguntar. Espera hasta 3 segundos, mira cuáles siguen abiertas y lo dice. Todo el cierre dura unos 10 segundos como mucho. Nunca termina un programa a la fuerza.
-  - Busca por el nombre de la app y, si ninguna coincide, por el título de las ventanas. En ese caso cierra solo las que tienen ese título: "cerrá YouTube" cierra la ventana del navegador que lo está mostrando, con todas sus pestañas, y deja las otras.
+  - Busca por el nombre de la app. Si es una app instalada que no tiene ventanas abiertas, lo dice y no cierra nada. Si no es ninguna app, busca por el título de las ventanas. En ese caso cierra solo las que tienen ese título: "cerrá YouTube" cierra la ventana del navegador que lo está mostrando, con todas sus pestañas, y deja las otras.
   - Si coinciden varias apps, no cierra ninguna y las muestra. Si son más de 12 ventanas, tampoco.
   - Si algo falla a mitad de camino, dice cuántas llegó a cerrar.
   - "Cerrá todo" no hace nada, a propósito. Tampoco sirve un nombre de una sola letra.
