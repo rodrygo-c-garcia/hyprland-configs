@@ -36,11 +36,12 @@ ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && g
 
 Lo más nuevo va arriba.
 
-### 2026-12-29 · `asistente`: órdenes por texto con IA
+### 2026-12-29 · `asistente`: órdenes por voz y por texto con IA
 
 - **Por qué:** pedirle acciones a la compu con palabras ("bajá el brillo", "abrí Firefox y poné YouTube") en lugar de buscar el atajo o el menú.
-- **Qué hace:** el servicio `rh-asistente` le manda la orden a Gemini, que elige acciones de una lista propia (`acciones.toml`). Solo corre lo que está en esa lista, sin `sudo`. Suspender espera 5 segundos y se puede cancelar.
+- **Qué hace:** se mantiene `Super + Espacio`, se habla y se suelta; también se puede escribir con `rh-asistente pedir "..."`. El servicio `rh-asistente` le manda la orden a Gemini, que elige acciones de una lista propia (`acciones.toml`). Solo corre lo que está en esa lista, sin `sudo`. Suspender espera 5 segundos y se puede cancelar.
 - **Con HyDE:** no modifica nada suyo. Son archivos `rh-*` que su instalador no conoce.
+- **Privacidad:** el micrófono se abre solo mientras se mantiene la tecla. El audio va a Google en ese momento y se borra de la PC.
 - **Aplicar:** guardar una clave de la API de Gemini en `~/.config/rh-asistente/clave` (no está en el repo) y correr `~/.config/hypr/asistente/instalar.sh`.
 - **Más detalle:** "Asistente de voz y texto", en `DOCUMENTACION.md`.
 

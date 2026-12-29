@@ -3,6 +3,7 @@
 Nunca llaman a la API real ni corren comandos: usan una respuesta de Gemini y un
 ejecutor falsos, y carpetas temporales para el socket, el historial y la config.
 """
+import base64
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
 from unittest import mock
 
@@ -52,6 +54,9 @@ class GeminiFalso:
         self.error = None
         self.demora = None
 
+    def preparar(self):
+        pass
+
     def enviar(self, cuerpo, clave):
         self.pedidos.append((cuerpo, clave))
         if self.demora:
@@ -61,6 +66,37 @@ class GeminiFalso:
         if self.cuerpo is not None:
             return self.estado, self.cuerpo
         return self.estado, json.dumps({"candidates": [{"content": {"parts": self.partes}}]}).encode()
+
+
+def escribir_wav(ruta, segundos):
+    with wave.open(str(ruta), "wb") as clip:
+        clip.setnchannels(1)
+        clip.setsampwidth(2)
+        clip.setframerate(16000)
+        clip.writeframes(b"\0\0" * int(16000 * segundos))
+
+
+class GrabadorFalso:
+    """Escribe un clip de silencio, sin micrófono ni pw-record."""
+
+    def __init__(self):
+        self.segundos = 1
+        self.error = None
+        self.clips = []
+        self.modos = []
+        self.parados = []
+
+    def empezar(self, ruta):
+        if self.error:
+            raise self.error
+        self.clips.append(ruta)
+        self.modos.append(ruta.stat().st_mode & 0o777)
+        if self.segundos is not None:
+            escribir_wav(ruta, self.segundos)
+        return ruta
+
+    def terminar(self, proceso):
+        self.parados.append(proceso)
 
 
 class Base(unittest.TestCase):
@@ -87,6 +123,9 @@ class Base(unittest.TestCase):
         self.gemini = GeminiFalso()
         self.corridos = []
         self.esperas = []
+        self.grabador = GrabadorFalso()
+        self.avisos = []
+        self.esperar_grabacion = lambda evento, segundos: evento.wait(5)
         self.fallar = {}
         pantalla = self.raiz / "backlight" / "panel"
         pantalla.mkdir(parents=True)
@@ -116,7 +155,9 @@ class Base(unittest.TestCase):
     def arrancar(self):
         self.servicio = rh.Servicio(
             self.rutas, self.gemini, self.ejecutar, esperar=self.esperar,
-            carpetas_apps=[self.apps], casa=self.casa)
+            carpetas_apps=[self.apps], casa=self.casa, grabador=self.grabador,
+            avisador=lambda titulo, cuerpo: self.avisos.append((titulo, cuerpo)),
+            esperar_grabacion=lambda evento, segundos: self.esperar_grabacion(evento, segundos))
         servidor = rh.crear_servidor(self.servicio)
         hilo = threading.Thread(target=servidor.serve_forever, kwargs={"poll_interval": 0.01})
         hilo.start()
@@ -629,6 +670,277 @@ class Privacidad(Base):
         self.assertEqual(len(salida.splitlines()), 1)
 
 
+def escuchado(texto):
+    return llamada("escuchado", texto=texto)
+
+
+class Voz(Base):
+    def setUp(self):
+        super().setUp()
+        self.arrancar()
+        self.cola = self.servicio.suscribir()
+        self.cola.get()
+
+    def hasta_reposo(self):
+        """Eventos hasta que el servicio queda libre."""
+        eventos = []
+        while not eventos or eventos[-1]["estado"] != "reposo":
+            eventos.append(json.loads(self.cola.get(timeout=5)))
+        return eventos
+
+    def decir(self, *partes):
+        self.gemini.partes = list(partes)
+        self.assertEqual(self.cliente("grabar", "iniciar")[::2], (0, ""))
+        self.assertEqual(self.cliente("grabar", "terminar")[::2], (0, ""))
+        return self.hasta_reposo()
+
+    def sin_clips(self):
+        self.assertEqual(list(self.raiz.glob("*.wav")), [])
+
+    def test_apretar_y_soltar(self):
+        eventos = self.decir(escuchado("Bajá el brillo."), llamada("brillo", direccion="bajar"))
+        self.assertEqual([e["estado"] for e in eventos],
+                         ["escuchando", "pensando", "entendido", "ejecutando", "listo", "reposo"])
+        self.assertEqual(eventos[2]["texto"], "Bajá el brillo.")
+        self.assertEqual(eventos[4]["oido"], "Bajá el brillo.")
+        self.assertEqual(len(self.corridos), 1)
+        self.assertEqual(self.grabador.modos, [0o600])
+        self.assertEqual(self.grabador.clips[0].parent, self.rutas.socket.parent)
+        self.assertEqual(self.grabador.parados, self.grabador.clips)
+        self.sin_clips()
+        (linea,) = self.historial()
+        self.assertEqual((linea["texto"], linea["origen"], linea["ok"]), ("Bajá el brillo.", "voz", True))
+        self.assertEqual([l["accion"] for l in linea["llamadas"]], ["brillo"])
+
+    def test_pedido_con_audio(self):
+        self.decir(escuchado("hola"))
+        cuerpo = self.gemini.pedidos[0][0]
+        audio = cuerpo["contents"][0]["parts"][0]["inlineData"]
+        self.assertEqual(audio["mimeType"], "audio/wav")
+        self.assertEqual(base64.b64decode(audio["data"])[:4], b"RIFF")
+        con_audio = [f["name"] for f in cuerpo["tools"][0]["functionDeclarations"]]
+        self.pedir(texto="hola")
+        por_texto = [f["name"] for f in self.gemini.pedidos[1][0]["tools"][0]["functionDeclarations"]]
+        self.assertEqual(sorted(con_audio), sorted(por_texto + ["escuchado"]))
+        self.assertEqual(len(self.gemini.pedidos), 2)
+
+    def test_solo_escuchado_es_no_entendi(self):
+        eventos = self.decir(escuchado("hola"))
+        self.assertEqual(eventos[-2]["estado"], "error")
+        self.assertEqual(eventos[-2]["texto"], "No entendí qué hacer. No hice nada.")
+        self.assertEqual(self.corridos, [])
+        self.assertEqual(self.avisos, [("«hola»", "No entendí qué hacer. No hice nada.")])
+
+    def test_la_guardia_tambien_vale_para_la_voz(self):
+        self.decir(escuchado("x"), llamada("borrar_todo"), llamada("brillo", direccion="x"))
+        self.assertEqual(self.corridos, [])
+        self.assertEqual([l["estado"] for l in self.historial()[0]["llamadas"]], ["rechazado"] * 2)
+
+    def test_clip_corto_se_ignora(self):
+        self.grabador.segundos = 0.29
+        eventos = self.decir(llamada("brillo", direccion="bajar"))
+        self.assertEqual([e["estado"] for e in eventos], ["escuchando", "reposo"])
+        self.assertEqual((self.gemini.pedidos, self.corridos, self.avisos), ([], [], []))
+        self.sin_clips()
+
+    def test_corta_solo_a_los_30_segundos_y_envia(self):
+        limites = []
+
+        def esperar(_, segundos):
+            limites.append(segundos)
+            return False
+        self.esperar_grabacion = esperar
+        self.gemini.partes = [escuchado("subí"), llamada("volumen", direccion="subir")]
+        self.cliente("grabar", "iniciar")
+        self.assertEqual(self.hasta_reposo()[-2]["estado"], "listo")
+        self.assertEqual((limites, len(self.corridos)), ([30], 1))
+        self.assertEqual(len(self.grabador.parados), 1)
+        self.sin_clips()
+        # Soltar la tecla después no hace nada más.
+        self.assertEqual(self.cliente("grabar", "terminar")[0], 0)
+        self.assertEqual(len(self.gemini.pedidos), 1)
+
+    def test_el_clip_se_borra_si_falla(self):
+        self.gemini.error = OSError()
+        eventos = self.decir()
+        self.assertIn("No hay conexión con Gemini", eventos[-2]["texto"])
+        self.sin_clips()
+        self.assertIn("No hay conexión con Gemini", self.avisos[0][1])
+        self.assertEqual(self.historial()[0]["origen"], "voz")
+
+    def test_grabacion_ilegible_se_avisa_y_se_borra(self):
+        self.grabador.segundos = None  # pw-record no escribió nada
+        self.servicio._reloj = iter([0, 2]).__next__  # dos segundos con la tecla apretada
+        eventos = self.decir()
+        self.assertEqual([e["estado"] for e in eventos], ["escuchando", "error", "reposo"])
+        self.assertIn("No se pudo grabar", eventos[1]["texto"])
+        self.assertEqual(self.gemini.pedidos, [])
+        self.assertIn("No se pudo grabar", self.avisos[0][1])
+        self.sin_clips()
+
+    def test_si_no_se_puede_grabar_se_avisa(self):
+        self.grabador.error = rh.Fallo("pw-record no está instalado")
+        codigo, salida, errores = self.cliente("grabar", "iniciar")
+        self.assertEqual((codigo, salida), (1, ""))
+        self.assertIn("pw-record no está instalado", errores)
+        self.assertIn("pw-record no está instalado", self.avisos[0][1])
+        self.sin_clips()
+        self.assertEqual(self.cliente("grabar", "terminar")[0], 0)
+
+    def test_iniciar_dos_veces_y_terminar_sin_grabar(self):
+        self.assertEqual(self.cliente("grabar", "terminar"), (0, "No se estaba grabando.\n", ""))
+        self.cliente("grabar", "iniciar")
+        self.assertEqual(self.cliente("grabar", "iniciar"), (0, "Ya se estaba grabando.\n", ""))
+        self.assertEqual(len(self.grabador.clips), 1)
+        self.cliente("grabar", "terminar")
+        self.hasta_reposo()
+        self.assertEqual(self.cliente("grabar", "terminar")[0], 0)
+        self.assertEqual(len(self.gemini.pedidos), 1)
+
+    def test_soltar_que_llega_antes_que_apretar_no_deja_el_microfono_abierto(self):
+        for accion, momento in (("terminar", 20.0), ("iniciar", 19.9)):
+            (respuesta,) = rh.hablar(self.rutas.socket, {"orden": "grabar", "accion": accion, "momento": momento})
+            self.assertTrue(respuesta["ok"])
+        self.assertEqual(self.grabador.clips, [])
+        rh_nuevo = list(rh.hablar(self.rutas.socket, {"orden": "grabar", "accion": "iniciar", "momento": 21.0}))
+        self.assertTrue(rh_nuevo[0]["ok"])
+        self.assertEqual(len(self.grabador.clips), 1)
+        self.cliente("grabar", "terminar")
+        self.hasta_reposo()
+
+    def test_grabar_en_la_cuenta_no_cancela_nada(self):
+        en_cuenta, seguir = threading.Event(), threading.Event()
+
+        def esperar(evento, _):
+            en_cuenta.set()
+            seguir.wait(5)
+            return evento.is_set()
+        self.servicio._esperar = esperar
+        self.gemini.partes = [llamada("suspender")]
+        hilo = threading.Thread(target=lambda: list(
+            rh.hablar(self.rutas.socket, {"orden": "pedir", "texto": "x", "simular": False})))
+        hilo.start()
+        self.assertTrue(en_cuenta.wait(5))
+        self.grabador.segundos = 0.1
+        self.cliente("grabar", "iniciar")
+        self.cliente("grabar", "terminar")
+        seguir.set()
+        hilo.join(5)
+        self.assertEqual(self.corridos, [["systemctl", "suspend"]])
+
+    def test_mientras_graba_no_dice_reposo(self):
+        self.cliente("grabar", "iniciar")
+        self.pedir(llamada("volumen", direccion="subir"))
+        self.assertIn("escuchando", self.cliente("estado")[1])
+        self.cliente("grabar", "terminar")
+        self.hasta_reposo()
+
+    def test_aviso_con_lo_oido_y_el_resultado(self):
+        self.decir(escuchado("Bajá\nel brillo"), llamada("brillo", direccion="bajar"))
+        self.assertEqual(self.avisos, [("«Bajá el brillo»", "brillo (direccion: bajar): hecho")])
+
+    def test_suspender_por_voz_avisa_como_cancelar(self):
+        self.decir(escuchado("suspendete"), llamada("suspender"))
+        self.assertEqual(len(self.avisos), 2)
+        self.assertEqual(self.avisos[0][0], "«suspendete»")
+        self.assertIn("rh-asistente cancelar", self.avisos[0][1])
+
+    def test_por_texto_no_hay_aviso(self):
+        self.pedir(llamada("brillo", direccion="bajar"))
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(self.historial()[0]["origen"], "texto")
+
+    def test_pedir_con_un_archivo_de_audio(self):
+        clip = self.raiz / "prueba.WAV"
+        escribir_wav(clip, 1)
+        self.gemini.partes = [escuchado("Bajá el brillo"), llamada("brillo", direccion="bajar")]
+        codigo, salida, _ = self.cliente("pedir", "--simular", "--audio", str(clip))
+        self.assertEqual(codigo, 0)
+        self.assertEqual(salida.splitlines()[0], "Escuché: «Bajá el brillo»")
+        self.assertIn("simulado", salida)
+        self.assertIn("inlineData", self.gemini.pedidos[0][0]["contents"][0]["parts"][0])
+        self.assertTrue(clip.exists())  # es del usuario: no se borra
+        self.assertEqual((self.corridos, self.avisos), ([], []))
+
+    def test_audio_malo_no_se_envia(self):
+        texto = self.raiz / "nota.txt"
+        texto.write_text("privado")
+        largo = self.raiz / "largo.wav"
+        escribir_wav(largo, 40)
+        for ruta in (texto, largo, self.raiz / "no-existe.wav"):
+            codigo, _, errores = self.cliente("pedir", "--audio", str(ruta))
+            self.assertEqual(codigo, 1)
+            self.assertNotIn("privado", errores)
+        self.assertEqual(self.gemini.pedidos, [])
+
+    def test_cerrar_el_servicio_corta_la_grabacion(self):
+        self.cliente("grabar", "iniciar")
+        self.servicio.cerrar()
+        self.assertEqual(len(self.grabador.parados), 1)
+        self.sin_clips()
+        self.assertEqual(self.gemini.pedidos, [])
+
+    def test_clip_abandonado_se_borra_al_arrancar(self):
+        (self.raiz / "rh-asistente-voz-9.wav").touch()
+        (self.raiz / "ajeno.wav").touch()
+        self.servicio.limpiar_clips()
+        self.assertEqual([p.name for p in self.raiz.glob("*.wav")], ["ajeno.wav"])
+
+
+class Avisos(unittest.TestCase):
+    """Con subprocess reemplazado: no se manda ninguna notificación."""
+
+    def test_reemplaza_la_anterior_y_escapa_el_texto(self):
+        with mock.patch.object(rh.subprocess, "run") as run:
+            run.return_value.stdout = "42\n"
+            avisador = rh.Avisador()
+            avisador("«a»", "x <b> & y\\n")
+            avisador("«b»", "-z")
+        primero, segundo = (c.args[0] for c in run.call_args_list)
+        self.assertEqual(primero[0], "notify-send")
+        self.assertEqual(primero[-3:], ["--", "«a»", "x &lt;b&gt; &amp; y\\\\n"])
+        self.assertFalse([a for a in primero if a.startswith("--replace-id")])
+        self.assertIn("--replace-id=42", segundo)
+
+    def test_un_aviso_que_falla_no_molesta(self):
+        with (mock.patch.object(rh.subprocess, "run", side_effect=FileNotFoundError),
+              contextlib.redirect_stderr(io.StringIO())):
+            rh.Avisador()("a", "b")
+
+    def test_se_apagan_con_una_variable(self):
+        with mock.patch.object(rh.subprocess, "run") as run:
+            with mock.patch.dict(os.environ, {"RH_ASISTENTE_AVISOS": "0"}):
+                rh.avisador_del_entorno()("a", "b")
+            run.assert_not_called()
+            run.return_value.stdout = "1"
+            with mock.patch.dict(os.environ):
+                os.environ.pop("RH_ASISTENTE_AVISOS", None)
+                rh.avisador_del_entorno()("a", "b")
+            run.assert_called_once()
+
+
+class Grabador(unittest.TestCase):
+    """Con subprocess reemplazado: no se abre el micrófono."""
+
+    def test_comando_y_corte(self):
+        with mock.patch.object(rh.subprocess, "Popen") as popen:
+            grabador = rh.Grabador()
+            proceso = grabador.empezar(Path("/x/a.wav"))
+            grabador.terminar(proceso)
+        argv = popen.call_args.args[0]
+        self.assertEqual((argv[0], argv[-1]), ("pw-record", "/x/a.wav"))
+        self.assertIn("--rate 16000 --channels 1", " ".join(argv))
+        # Si el servicio muere, pw-record corta solo.
+        self.assertGreaterEqual(int(argv[argv.index("--sample-count") + 1]), 30 * 16000)
+        proceso.send_signal.assert_called_once_with(rh.signal.SIGINT)
+        proceso.wait.assert_called()
+
+    def test_sin_pw_record(self):
+        with mock.patch.object(rh.subprocess, "Popen", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(rh.Fallo, "pw-record no está instalado"):
+                rh.Grabador().empezar(Path("/x/a.wav"))
+
+
 class EstadoYEventos(Base):
     def test_estado(self):
         self.arrancar()
@@ -832,10 +1144,12 @@ class Ejecutor(unittest.TestCase):
 
     def test_corre_sin_shell_e_informa_el_error(self):
         with mock.patch.object(rh.subprocess, "Popen") as popen:
+            popen.return_value.stderr = io.BytesIO()
             popen.return_value.wait.return_value = 0
             rh.ejecutar(["programa", "a; b"])
             self.assertEqual(popen.call_args.args[0], ["programa", "a; b"])
             self.assertFalse(popen.call_args.kwargs.get("shell"))
+            popen.return_value.stderr = io.BytesIO()
             popen.return_value.wait.return_value = 3
             with self.assertRaisesRegex(rh.Fallo, "código 3"):
                 rh.ejecutar(["programa"])
@@ -843,10 +1157,22 @@ class Ejecutor(unittest.TestCase):
             with self.assertRaisesRegex(rh.Fallo, "no está instalado"):
                 rh.ejecutar(["programa"])
 
+    def test_abrir_una_app_no_guarda_lo_que_escriba(self):
+        for argv in (["gio", "launch", "/x.desktop"], ["/usr/bin/gio", "open", "/x.pdf"]):
+            with mock.patch.object(rh.subprocess, "Popen") as popen:
+                popen.return_value.wait.return_value = 0
+                rh.ejecutar(argv)
+                self.assertIsNone(popen.call_args.kwargs.get("stderr"))  # va al journal
+                popen.return_value.wait.return_value = 1
+                with self.assertRaises(rh.Fallo) as caso:
+                    rh.ejecutar(argv)
+                self.assertEqual(str(caso.exception), f"{argv[0]} terminó con código 1")
+
     def test_el_error_trae_la_primera_linea_del_comando(self):
         def popen(argv, **opciones):
-            os.write(opciones["stderr"].fileno(), b"\nOperation inhibited by caf\xc3\xa9\nsegunda\n")
-            return mock.Mock(wait=lambda timeout: 1)
+            self.assertEqual(opciones["stderr"], rh.subprocess.PIPE)
+            return mock.Mock(wait=lambda timeout: 1,
+                             stderr=io.BytesIO(b"\nOperation inhibited by caf\xc3\xa9\nsegunda\n"))
         with mock.patch.object(rh.subprocess, "Popen", popen):
             with self.assertRaises(rh.Fallo) as caso:
                 rh.ejecutar(["systemctl", "suspend"])

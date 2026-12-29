@@ -3,6 +3,8 @@
 
   rh-asistente servir                     servicio (lo corre systemd)
   rh-asistente pedir [--simular] "texto"  pide algo; con --simular no ejecuta nada
+  rh-asistente pedir --audio orden.wav    lo mismo, con un clip de voz ya grabado
+  rh-asistente grabar iniciar | terminar  abre y cierra el micrófono (lo corre el atajo)
   rh-asistente cancelar                   cancela la orden en curso
   rh-asistente estado                     dice si el servicio está en marcha
   rh-asistente eventos                    muestra los cambios de estado, un JSON por línea
@@ -11,8 +13,11 @@ Lo que responde Gemini no es de confianza: solo corre lo que está en acciones.t
 con cada argumento revisado y sin shell. Ver la guía en DOCUMENTACION.md.
 """
 import argparse
+import base64
 import contextlib
+import html
 import http.client
+import io
 import json
 import os
 import queue
@@ -24,11 +29,11 @@ import socketserver
 import ssl
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import tomllib
 import unicodedata
+import wave
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -44,6 +49,10 @@ MAX_LLAMADAS = 5         # acciones por orden
 MAX_TEXTO = 2000
 MAX_RESPUESTA = 1 << 20
 MAX_HISTORIAL = 1 << 20   # bytes; al pasarlo queda la mitad más nueva
+MIN_GRABACION = 0.3      # segundos; menos es un toque sin querer
+MAX_GRABACION = 30
+MAX_AUDIO = 8 << 20      # bytes
+CLIP = "rh-asistente-voz-"
 CARPETA_BRILLO = "/sys/class/backlight"
 
 INSTRUCCIONES = (
@@ -52,6 +61,22 @@ INSTRUCCIONES = (
     "no agregues acciones. Si es un saludo, una pregunta o algo que ninguna función puede hacer, "
     "no llames a ninguna."
 )
+# Con audio se agrega una función para que Gemini devuelva también lo que oyó, en el mismo pedido.
+ESCUCHADO = "escuchado"
+INSTRUCCIONES_AUDIO = (
+    f"{INSTRUCCIONES} La orden llega hablada. Llamá siempre primero a {ESCUCHADO} con la "
+    "transcripción exacta, y en la misma respuesta, a continuación, a las funciones que cumplen "
+    f"la orden. Si ninguna corresponde o no se entiende, llamá solo a {ESCUCHADO}."
+)
+DECLARACION_ESCUCHADO = {
+    "name": ESCUCHADO,
+    "description": "Informa la transcripción de la orden hablada. No ejecuta nada.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {"texto": {"type": "STRING", "description": "Lo que se dijo, palabra por palabra."}},
+        "required": ["texto"],
+    },
+}
 
 
 class ErrorAsistente(Exception):
@@ -242,6 +267,8 @@ def _revisar_accion(nombre, datos):
     _tabla(datos, nombre)
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", nombre):
         raise ErrorConfig(f"{nombre}: el nombre lleva solo minúsculas sin acento, números y _")
+    if nombre == ESCUCHADO:
+        raise ErrorConfig(f"{nombre}: ese nombre está reservado")
     _sin_claves_de_mas(
         datos, {"descripcion", "nivel", "argumentos", "comando", "comando_segun", "comando_con"}, nombre)
     if not isinstance(datos.get("descripcion"), str):
@@ -573,29 +600,115 @@ class Guardia:
 
 def ejecutar(argv):
     """Corre el comando sin shell. Si falla, el error trae la primera línea que haya escrito."""
-    # Un archivo sin nombre y no una tubería: una app abierta lo sigue usando después, y
-    # con una tubería se cerraría al reiniciar el servicio. Se libera al cerrar la app.
-    with tempfile.TemporaryFile(dir="/var/tmp") as errores:
-        return _ejecutar(argv, errores)
-
-
-def _ejecutar(argv, errores):
+    # Lo que abre gio sigue vivo y escribe por horas: eso va directo al journal, sin guardarlo.
+    abre = os.path.basename(argv[0]) == "gio" and argv[1:2] in (["launch"], ["open"])
     try:
         proceso = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=errores, start_new_session=True)
+                                   stderr=None if abre else subprocess.PIPE, start_new_session=True)
     except FileNotFoundError:
         raise Fallo(f"{argv[0]} no está instalado") from None
     except (OSError, ValueError) as error:
         raise Fallo(f"no se pudo correr {argv[0]} ({type(error).__name__})") from None
+
+    escrito = bytearray()
+
+    def leer():
+        # Se lee hasta el final para no trabar al comando, pero solo se guarda el principio.
+        with proceso.stderr as errores:
+            for bloque in iter(lambda: errores.read1(4096), b""):
+                if len(escrito) < 4096:
+                    escrito.extend(bloque)
+    lector = threading.Thread(target=leer, daemon=True)
+    if not abre:
+        lector.start()
     try:
         codigo = proceso.wait(timeout=5)
     except subprocess.TimeoutExpired:
         return "sigue en marcha"
     if codigo:
-        escrito = os.pread(errores.fileno(), 4096, 0).decode("utf-8", "replace")
-        motivo = next((l.strip() for l in escrito.splitlines() if l.strip()), "")
+        if not abre:
+            lector.join(0.5)
+        lineas = escrito.decode("utf-8", "replace").splitlines()
+        motivo = next((l.strip() for l in lineas if l.strip()), "")
         raise Fallo(f"{argv[0]} terminó con código {codigo}" + (f": {motivo}" if motivo else ""))
     return ""
+
+
+# --- Voz y avisos ------------------------------------------------------------
+
+class Grabador:
+    """Graba del micrófono con pw-record."""
+
+    def empezar(self, ruta):
+        try:
+            return subprocess.Popen(
+                ["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16",
+                 # Si el servicio muere en medio de una grabación, el micrófono se cierra igual.
+                 "--sample-count", str(16000 * (MAX_GRABACION + 1)), str(ruta)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+        except FileNotFoundError:
+            raise Fallo("pw-record no está instalado") from None
+        except OSError as error:
+            raise Fallo(f"no se pudo correr pw-record ({type(error).__name__})") from None
+
+    def terminar(self, proceso):
+        proceso.send_signal(signal.SIGINT)  # así completa el archivo antes de salir
+        try:
+            proceso.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proceso.kill()
+            proceso.wait()
+
+
+@dataclass
+class Grabacion:
+    ruta: Path
+    proceso: object
+    inicio: float
+    fin: threading.Event = field(default_factory=threading.Event)
+    descartada: bool = False
+
+
+def segundos_de_wav(datos):
+    """Duración del clip, o None si no es un WAV que se pueda leer."""
+    try:
+        with wave.open(io.BytesIO(datos)) as clip:
+            # Se cuenta lo que hay: el encabezado puede haber quedado sin completar.
+            cuadros = len(clip.readframes(clip.getnframes())) / (clip.getsampwidth() * clip.getnchannels())
+            return cuadros / clip.getframerate()
+    except (wave.Error, EOFError, ZeroDivisionError):
+        return None
+
+
+class Avisador:
+    """Notificación de escritorio; cada una reemplaza a la anterior."""
+
+    def __init__(self):
+        self._anterior = None
+        self._candado = threading.Lock()
+
+    def __call__(self, titulo, cuerpo):
+        # notify-send interpreta las barras invertidas, y el cuerpo admite marcas como <b>.
+        cuerpo = html.escape(cuerpo, quote=False).replace("\\", "\\\\")
+        argv = ["notify-send", "--app-name=Asistente", "--print-id"]
+        with self._candado:
+            if self._anterior:
+                argv.append(f"--replace-id={self._anterior}")
+            try:
+                salida = subprocess.run([*argv, "--", titulo, cuerpo], stdin=subprocess.DEVNULL,
+                                        capture_output=True, text=True, timeout=3).stdout.strip()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                avisar_error(f"no se pudo mostrar la notificación ({type(error).__name__})")
+                return
+            if salida.isdigit():
+                self._anterior = salida
+
+
+def avisador_del_entorno():
+    """RH_ASISTENTE_AVISOS=0 apaga las notificaciones, por ejemplo si las muestra otro programa."""
+    if os.environ.get("RH_ASISTENTE_AVISOS") == "0":
+        return lambda titulo, cuerpo: None
+    return Avisador()
 
 
 # --- Gemini ------------------------------------------------------------------
@@ -621,18 +734,23 @@ class TransporteHTTPS:
     def _guardar(self, conexion):
         self._guardada = (conexion, *self._relojes())
 
+    def _vigente(self, guardada):
+        _, reloj, suspendido = guardada
+        ahora, suspendido_ahora = self._relojes()
+        return ahora - reloj < self.OCIOSA and abs(suspendido_ahora - suspendido) < 1
+
     def _tomar(self):
         guardada, self._guardada = self._guardada, None
         if guardada:
-            conexion, reloj, suspendido = guardada
-            ahora, suspendido_ahora = self._relojes()
-            if ahora - reloj < self.OCIOSA and abs(suspendido_ahora - suspendido) < 1:
-                return conexion
-            conexion.close()
+            if self._vigente(guardada):
+                return guardada[0]
+            guardada[0].close()
         return None
 
     def preparar(self):
         """Abre la conexión por adelantado. Si no se puede, se verá al pedir algo."""
+        if self._guardada and self._vigente(self._guardada):
+            return
         with contextlib.suppress(OSError):
             conexion = self._conectar()
             conexion.connect()
@@ -687,15 +805,34 @@ class TransporteHTTPS:
 class Gemini:
     def __init__(self, transporte, acciones):
         self._transporte = transporte
+        funciones = [a.declaracion() for a in acciones.values()]
         self._base = {
             "systemInstruction": {"parts": [{"text": INSTRUCCIONES}]},
-            "tools": [{"functionDeclarations": [a.declaracion() for a in acciones.values()]}],
+            "tools": [{"functionDeclarations": funciones}],
             "generationConfig": {"temperature": 0},
         }
+        self._base_audio = {
+            **self._base,
+            "systemInstruction": {"parts": [{"text": INSTRUCCIONES_AUDIO}]},
+            "tools": [{"functionDeclarations": [DECLARACION_ESCUCHADO, *funciones]}],
+            # Obliga a llamar al menos a una, para que la transcripción venga siempre.
+            "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
+        }
 
-    def consultar(self, partes, clave):
-        """Manda las partes de la orden (texto, y más adelante audio) y devuelve [(acción, argumentos)]."""
-        cuerpo = {**self._base, "contents": [{"role": "user", "parts": partes}]}
+    def preparar(self):
+        self._transporte.preparar()
+
+    def consultar(self, partes, clave, audio=False):
+        """Manda las partes de la orden y devuelve ([(acción, argumentos)], lo que oyó)."""
+        llamadas = self._consultar(self._base_audio if audio else self._base, partes, clave)
+        if not audio:
+            return llamadas, ""
+        oido = next((a.get("texto") for n, a in llamadas if n == ESCUCHADO), "")
+        return ([(n, a) for n, a in llamadas if n != ESCUCHADO],
+                imprimible(oido, 500).strip() if isinstance(oido, str) else "")
+
+    def _consultar(self, base, partes, clave):
+        cuerpo = {**base, "contents": [{"role": "user", "parts": partes}]}
         try:
             estado, datos = self._transporte.enviar(cuerpo, clave)
         except TimeoutError:
@@ -793,7 +930,8 @@ class Orden:
 
 
 class Servicio:
-    def __init__(self, rutas, transporte, ejecutor, esperar=None, carpetas_apps=None, casa=None):
+    def __init__(self, rutas, transporte, ejecutor, *, grabador, avisador,
+                 esperar=None, esperar_grabacion=None, carpetas_apps=None, casa=None):
         self.rutas = rutas
         self.max_historial = MAX_HISTORIAL
         acciones = cargar_acciones(rutas.acciones)
@@ -802,12 +940,21 @@ class Servicio:
         self._revisar_permisos_de_la_clave()
         self._gemini = Gemini(transporte, acciones)
         self._ejecutor = ejecutor
+        self._grabador = grabador
+        self._avisador = avisador
+        # Devuelven True si el evento llegó antes de que pasaran los segundos.
         self._esperar = esperar or (lambda evento, segundos: evento.wait(segundos))
+        self._esperar_grabacion = esperar_grabacion or (lambda evento, segundos: evento.wait(segundos))
+        self._reloj = time.monotonic
         self._clave = None
         self._turno = threading.Lock()    # una orden por vez
+        self._tecla = threading.Lock()    # apretar y soltar, de a uno
+        self._ultima_suelta = None
         self._candado = threading.Lock()  # protege lo de abajo
+        self._grabacion = None
         self._ordenes = {}
         self._ultima = 0
+        self._ultimo_clip = 0
         self._suscriptores = []
         self._evento = {"estado": "reposo"}
 
@@ -819,13 +966,25 @@ class Servicio:
 
     def _emitir(self, estado, **datos):
         with self._candado:
-            self._evento = {"estado": estado, **datos}
-            texto = self.serializar(self._evento)
-            for cola in self._suscriptores:
-                if cola.full():  # nadie la lee: se pierde lo más viejo
-                    with contextlib.suppress(queue.Empty):
-                        cola.get_nowait()
-                cola.put_nowait(texto)
+            self._publicar(estado, **datos)
+
+    def _publicar(self, estado, **datos):
+        """Como _emitir(), con el candado ya tomado."""
+        self._evento = {"estado": estado, **datos}
+        texto = self.serializar(self._evento)
+        for cola in self._suscriptores:
+            if cola.full():  # nadie la lee: se pierde lo más viejo
+                with contextlib.suppress(queue.Empty):
+                    cola.get_nowait()
+            cola.put_nowait(texto)
+
+    def _descansar(self, terminada=None):
+        """Estado que queda al terminar algo: nunca dice reposo con el micrófono abierto."""
+        with self._candado:
+            if self._grabacion:
+                self._publicar("escuchando")
+            elif not set(self._ordenes) - {terminada}:
+                self._publicar("reposo")
 
     def suscribir(self):
         """Cola con el estado actual y los cambios que sigan."""
@@ -894,8 +1053,134 @@ class Servicio:
             return self._respuesta(f"El pedido tiene que ser un texto de hasta {MAX_TEXTO} letras.", error=True)
         return self.procesar([{"text": texto}], texto, simular, avisar)
 
+    def pedir_audio(self, ruta, simular, avisar):
+        """Orden hablada en un archivo del usuario, que no se borra."""
+        try:
+            ruta = Path(ruta)
+            datos = ruta.read_bytes() if ruta.is_file() and ruta.stat().st_size <= MAX_AUDIO else b""
+        except (OSError, TypeError, ValueError):
+            datos = b""
+        segundos = segundos_de_wav(datos)
+        if segundos is None or not MIN_GRABACION <= segundos <= MAX_GRABACION + 1:
+            return self._respuesta(
+                f"El audio tiene que ser un archivo WAV de hasta {MAX_GRABACION} segundos.", error=True)
+        return self._procesar_audio(datos, simular, avisar)
+
+    def _procesar_audio(self, datos, simular, avisar):
+        audio = {"mimeType": "audio/wav", "data": base64.b64encode(datos).decode()}
+        return self.procesar([{"inlineData": audio}], None, simular, avisar)
+
+    # Voz
+
+    def grabar(self, accion, momento=None):
+        """Apretar o soltar la tecla. Responde enseguida; el resto sigue en otro hilo.
+
+        momento es cuándo arrancó el cliente. Cada tecla corre un proceso, y en un toque
+        rápido el de soltar puede llegar primero: sin esto quedaría el micrófono abierto.
+        """
+        with self._tecla:
+            if accion == "terminar":
+                self._ultima_suelta = momento
+                return self._soltar()
+            if None not in (momento, self._ultima_suelta) and momento < self._ultima_suelta:
+                return self._respuesta("La tecla ya se había soltado.", ok=True)
+            return self._apretar()
+
+    def _apretar(self):
+        with self._candado:
+            if self._grabacion:
+                return self._respuesta("Ya se estaba grabando.", ok=True)
+            self._ultimo_clip += 1
+            ruta = self.rutas.socket.parent / f"{CLIP}{self._ultimo_clip}.wav"
+        try:
+            os.close(os.open(ruta, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            grabacion = Grabacion(ruta, self._grabador.empezar(ruta), self._reloj())
+        except (Fallo, OSError) as error:
+            ruta.unlink(missing_ok=True)
+            motivo = str(error) if isinstance(error, Fallo) else type(error).__name__
+            return self._fallo_de_voz(f"No se pudo grabar: {motivo}.")
+        with self._candado:
+            self._grabacion = grabacion
+            self._publicar("escuchando")
+        threading.Thread(target=self._seguir_grabacion, args=(grabacion,), daemon=True).start()
+        # Mientras se habla se abre la conexión, para no esperarla después.
+        threading.Thread(target=self._gemini.preparar, daemon=True).start()
+        return self._respuesta("Grabando.", ok=True)
+
+    def _soltar(self):
+        with self._candado:
+            grabacion, self._grabacion = self._grabacion, None
+        if not grabacion:
+            return self._respuesta("No se estaba grabando.", ok=True)
+        grabacion.fin.set()
+        return self._respuesta("Grabación terminada.", ok=True)
+
+    def _seguir_grabacion(self, grabacion):
+        """Espera a que se suelte la tecla o pase el límite, y atiende la orden."""
+        self._esperar_grabacion(grabacion.fin, MAX_GRABACION)
+        with self._candado:
+            if grabacion.descartada:
+                return
+            if self._grabacion is grabacion:
+                self._grabacion = None
+        datos = b""
+        try:
+            self._grabador.terminar(grabacion.proceso)
+            datos = grabacion.ruta.read_bytes()
+        except OSError:
+            pass
+        finally:
+            grabacion.ruta.unlink(missing_ok=True)  # antes de enviarla: desde acá solo está en memoria
+        if (segundos_de_wav(datos) or 0) < MIN_GRABACION:
+            if self._reloj() - grabacion.inicio >= 1:
+                self._fallo_de_voz("No se pudo grabar. Revisar el micrófono.")
+            else:
+                self._descansar()
+            return
+
+        oido = ""
+
+        def avisar(mensaje):
+            nonlocal oido
+            if mensaje["tipo"] == "oido":
+                oido = mensaje["texto"]
+            elif mensaje["tipo"] == "aviso":
+                self._notificar(oido, mensaje["texto"])
+        respuesta = self._procesar_audio(datos, False, avisar)
+        self._notificar(oido, respuesta["texto"])
+
+    def _fallo_de_voz(self, texto):
+        self._emitir("error", texto=texto)
+        self._descansar()
+        self._notificar("", texto)
+        return self._respuesta(texto, error=True)
+
+    def _notificar(self, oido, texto):
+        def tapar(t):
+            return json.loads(self.serializar(t))
+        self._avisador(tapar(f"«{oido}»" if oido else "Asistente"), tapar(texto))
+
+    def limpiar_clips(self):
+        """Borra lo que haya dejado un servicio que se cortó mientras grababa."""
+        for ruta in self.rutas.socket.parent.glob(f"{CLIP}*.wav"):
+            ruta.unlink(missing_ok=True)
+
+    def cerrar(self):
+        """Al apagar el servicio: cierra el micrófono y descarta lo grabado."""
+        with self._candado:
+            grabacion, self._grabacion = self._grabacion, None
+            if grabacion:
+                grabacion.descartada = True
+        if grabacion:
+            grabacion.fin.set()
+            self._grabador.terminar(grabacion.proceso)
+            grabacion.ruta.unlink(missing_ok=True)
+
     def procesar(self, partes, texto, simular, avisar):
-        """Orden completa: consulta a Gemini, revisa, ejecuta y anota. avisar() recibe los avances."""
+        """Orden completa: consulta a Gemini, revisa, ejecuta y anota. avisar() recibe los avances.
+
+        texto es None si la orden llega hablada; en ese caso se usa lo que oyó Gemini.
+        """
         with self._candado:
             self._ultima += 1
             orden = self._ordenes[self._ultima] = Orden(self._ultima)
@@ -909,14 +1194,19 @@ class Servicio:
 
     def _procesar(self, orden, partes, texto, simular, avisar):
         inicio = time.monotonic()
+        hablada, oido = texto is None, {}
         resultados = []
         try:
             if orden.cancelada.is_set():
                 respuesta = self._respuesta("Orden cancelada.")
             else:
                 clave = self._leer_clave()
-                self._emitir("pensando", id=orden.id, texto=texto)
-                llamadas = self._gemini.consultar(partes, clave)
+                self._emitir("pensando", id=orden.id, texto=texto or "")
+                llamadas, transcripcion = self._gemini.consultar(partes, clave, audio=hablada)
+                if hablada:
+                    oido = {"oido": transcripcion}
+                    self._emitir("entendido", id=orden.id, texto=transcripcion)
+                    avisar({"tipo": "oido", "texto": transcripcion})
                 respuesta = self._atender(orden, llamadas, simular, avisar, resultados)
         except ErrorAsistente as error:
             respuesta = self._respuesta(str(error), error=True)
@@ -924,15 +1214,16 @@ class Servicio:
             # Sin el mensaje original: podría traer datos de la petición, como la clave.
             avisar_error(f"error inesperado: {type(error).__name__}")
             respuesta = self._respuesta(f"Falló algo inesperado ({type(error).__name__}).", error=True)
-        respuesta["acciones"] = resultados
+        respuesta.update(oido, acciones=resultados)
         respuesta["segundos"] = round(time.monotonic() - inicio, 3)
         self._anotar({
             "fecha": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "texto": texto, "simular": simular, "llamadas": resultados,
+            "origen": "voz" if hablada else "texto",
+            "texto": oido.get("oido", "") if hablada else texto, "simular": simular, "llamadas": resultados,
             "ok": respuesta["ok"], "resultado": respuesta["texto"], "segundos": respuesta["segundos"],
         })
-        self._emitir("listo" if respuesta["ok"] else "error", id=orden.id, texto=respuesta["texto"])
-        self._emitir("reposo")
+        self._emitir("listo" if respuesta["ok"] else "error", id=orden.id, texto=respuesta["texto"], **oido)
+        self._descansar(orden.id)
         return respuesta
 
     def _atender(self, orden, llamadas, simular, avisar, resultados):
@@ -1013,8 +1304,15 @@ class Conexion(socketserver.StreamRequestHandler):
             orden = pedido.pop("orden")
         except (ValueError, KeyError, AttributeError, TypeError, RecursionError, OSError):
             pedido, orden = {}, None
-        if orden == "pedir" and set(pedido) <= {"texto", "simular"} and type(pedido.get("simular", False)) is bool:
-            respuesta = servicio.pedir(pedido.get("texto"), pedido.get("simular", False), self._mandar)
+        simular = pedido.get("simular", False)
+        if orden == "pedir" and set(pedido) <= {"texto", "simular"} and type(simular) is bool:
+            respuesta = servicio.pedir(pedido.get("texto"), simular, self._mandar)
+        elif orden == "pedir" and set(pedido) <= {"audio", "simular"} and type(simular) is bool:
+            respuesta = servicio.pedir_audio(pedido["audio"], simular, self._mandar)
+        elif (orden == "grabar" and set(pedido) <= {"accion", "momento"}
+                and pedido.get("accion") in ("iniciar", "terminar")
+                and type(pedido.get("momento")) in (int, float, type(None))):
+            respuesta = servicio.grabar(**pedido)
         elif orden == "cancelar" and set(pedido) <= {"id"}:
             respuesta = servicio.cancelar(pedido.get("id"))
         elif orden == "estado" and not pedido:
@@ -1121,6 +1419,8 @@ def pedir_al_servicio(ruta, pedido):
         for respuesta in hablar(ruta, pedido):
             if respuesta["tipo"] == "recibida":
                 ident = respuesta["id"]
+            elif respuesta["tipo"] == "oido":
+                print(f"Escuché: «{respuesta['texto']}»", flush=True)
             elif respuesta["tipo"] == "aviso":
                 print(respuesta["texto"], flush=True)
             else:
@@ -1131,6 +1431,12 @@ def pedir_al_servicio(ruta, pedido):
             pedir_al_servicio(ruta, {"orden": "cancelar", "id": ident})
         return 130
     raise ErrorAsistente("El servicio se cortó antes de responder.")
+
+
+def momento_de_arranque():
+    """Cuándo se creó este proceso, en segundos desde que prendió la PC."""
+    datos = Path("/proc/self/stat").read_text().rpartition(")")[2].split()
+    return int(datos[19]) / os.sysconf("SC_CLK_TCK")
 
 
 def ver_eventos(ruta):
@@ -1145,7 +1451,8 @@ def ver_eventos(ruta):
 def servir(rutas):
     transporte = TransporteHTTPS()
     try:
-        servidor = crear_servidor(Servicio(rutas, transporte, ejecutar))
+        servicio = Servicio(rutas, transporte, ejecutar, grabador=Grabador(), avisador=avisador_del_entorno())
+        servidor = crear_servidor(servicio)
     except ErrorConfig as error:
         avisar_error(str(error))
         return 2
@@ -1153,6 +1460,7 @@ def servir(rutas):
     def parar(*_):
         # shutdown() espera a serve_forever(), que corre en este mismo hilo.
         threading.Thread(target=servidor.shutdown, daemon=True).start()
+    servicio.limpiar_clips()  # recién acá: ya se sabe que no hay otro servicio usándolos
     signal.signal(signal.SIGTERM, parar)
     signal.signal(signal.SIGINT, parar)
     threading.Thread(target=transporte.preparar, daemon=True).start()
@@ -1160,6 +1468,7 @@ def servir(rutas):
     try:
         servidor.serve_forever()
     finally:
+        servicio.cerrar()
         servidor.server_close()
     return 0
 
@@ -1169,9 +1478,13 @@ def main(argumentos=None):
         prog="rh-asistente", description="Asistente del escritorio: pide acciones con palabras.")
     ordenes = analizador.add_subparsers(dest="orden", required=True, metavar="orden")
     ordenes.add_parser("servir", help="deja el servicio en marcha (lo corre systemd)")
-    pedir = ordenes.add_parser("pedir", help="pide algo por texto")
+    pedir = ordenes.add_parser("pedir", help="pide algo por texto, o con un clip de voz")
     pedir.add_argument("--simular", action="store_true", help="muestra lo que haría, sin ejecutar nada")
-    pedir.add_argument("texto", help='la orden, entre comillas: "bajá el brillo"')
+    orden = pedir.add_mutually_exclusive_group(required=True)
+    orden.add_argument("--audio", metavar="ARCHIVO", help="clip WAV con la orden hablada, en lugar del texto")
+    orden.add_argument("texto", nargs="?", help='la orden, entre comillas: "bajá el brillo"')
+    grabar = ordenes.add_parser("grabar", help="abre y cierra el micrófono (lo corre el atajo de teclado)")
+    grabar.add_argument("accion", choices=("iniciar", "terminar"))
     ordenes.add_parser("cancelar", help="cancela la orden en curso, por ejemplo suspender")
     ordenes.add_parser("estado", help="dice si el servicio está en marcha")
     ordenes.add_parser("eventos", help="muestra los cambios de estado, un JSON por línea")
@@ -1185,7 +1498,13 @@ def main(argumentos=None):
             return ver_eventos(rutas.socket)
         pedido = {"orden": opciones.orden}
         if opciones.orden == "pedir":
-            pedido.update(texto=opciones.texto, simular=opciones.simular)
+            pedido["simular"] = opciones.simular
+            if opciones.audio is None:
+                pedido["texto"] = opciones.texto
+            else:
+                pedido["audio"] = os.path.abspath(opciones.audio)
+        elif opciones.orden == "grabar":
+            pedido.update(accion=opciones.accion, momento=momento_de_arranque())
         return pedir_al_servicio(rutas.socket, pedido)
     except ErrorAsistente as error:
         print(error, file=sys.stderr)

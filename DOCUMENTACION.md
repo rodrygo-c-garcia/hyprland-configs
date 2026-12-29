@@ -61,7 +61,7 @@ hyprctl reload && hyprctl configerrors   # sin errores = OK
 | `frases.txt` | Frases que aparecen al abrir la terminal | Sí |
 | `hyde-scripts/` | Copia de `~/.config/hyde/scripts/`: corrige el botón Logout | Sí, y volver a instalar |
 | `rofi-adaptativo/` | Copia del script y el timer que ordenan rofi por uso reciente | Sí, y volver a instalar |
-| `asistente/` | Asistente que ejecuta acciones pedidas por texto | Sí, y volver a instalar |
+| `asistente/` | Asistente que ejecuta acciones pedidas por voz o por texto | Sí, y volver a instalar |
 | `shaders/` | Filtros de pantalla que ofrece HyDE | Solo agregar propios (`rh-*`) |
 | `themes/colors.conf` | Paleta del wallpaper, la usa hyprlock | No, se regenera |
 | `.atl/`, `.engram`, `.pi/`, `odd/` | Datos de los agentes de código | No es de Hyprland |
@@ -413,7 +413,7 @@ systemctl --user enable --now rh-rofi-decay.timer
 
 ### Asistente de voz y texto
 
-`rh-asistente` recibe un pedido escrito ("bajá el brillo", "abrí Firefox y poné YouTube"), le pregunta a Gemini qué acciones corresponden y las ejecuta. Solo puede hacer lo que está en una lista: brillo, volumen, abrir una app, una web o un archivo, y suspender. Por ahora funciona por texto. Necesita internet.
+`rh-asistente` recibe un pedido hablado o escrito ("bajá el brillo", "abrí Firefox y poné YouTube"), le pregunta a Gemini qué acciones corresponden y las ejecuta. Solo puede hacer lo que está en una lista: brillo, volumen, abrir una app, una web o un archivo, y suspender. Necesita internet.
 
 HyDE no conoce estos archivos, así que no los toca al actualizar.
 
@@ -422,11 +422,21 @@ HyDE no conoce estos archivos, así que no los toca al actualizar.
 1. Guardar la clave de Gemini en `~/.config/rh-asistente/clave`, en una sola línea, y protegerla con `chmod 600 ~/.config/rh-asistente/clave`. Si otros usuarios pueden leerla, el servicio no arranca.
 2. Correr `~/.config/hypr/asistente/instalar.sh`. Si ya hay una lista de acciones instalada, la conserva; con `--forzar` la reemplaza por la del repo. Al final comprueba que el servicio quedó en marcha; si no, termina con error y dice cómo ver el motivo.
 
-**Usarlo:**
+**Por voz:** mantener `Super + Espacio`, hablar y soltar.
+
+- El micrófono está abierto solo mientras se mantiene la tecla. Si se mantiene más de 30 segundos, corta solo y envía lo grabado.
+- Un toque de menos de 0,3 segundos se ignora.
+- Al terminar, una notificación muestra lo que entendió y lo que hizo. Si la orden es suspender, avisa cómo cancelarla.
+- Apretar la tecla durante la cuenta regresiva de suspender no la cancela. Para eso está `rh-asistente cancelar`.
+- Con la sesión bloqueada o la PC suspendida, el atajo no funciona. Si la sesión se bloquea con la tecla apretada, soltarla no corta: la grabación sigue hasta los 30 segundos y se envía.
+- Para apagar las notificaciones: `systemctl --user edit rh-asistente`, agregar `Environment=RH_ASISTENTE_AVISOS=0` debajo de `[Service]` y reiniciar el servicio.
+
+**Por texto:**
 
 ```bash
 rh-asistente pedir "bajá el brillo"
 rh-asistente pedir --simular "suspendete"   # muestra lo que haría, sin hacerlo
+rh-asistente pedir --audio orden.wav        # un clip WAV ya grabado, de hasta 30 segundos
 rh-asistente cancelar                       # cancela la orden en curso
 rh-asistente estado
 rh-asistente eventos                        # cambios de estado, un JSON por línea
@@ -466,7 +476,8 @@ Después, `systemctl --user restart rh-asistente` y probar con `--simular`. Si l
 
 - **Clave:** `~/.config/rh-asistente/clave`. Nunca va al repo, que es público, ni aparece en los mensajes o el historial.
 - **Historial:** `~/.local/state/rh-asistente/historial.jsonl`. Guarda cada pedido, lo que se hizo y cuánto tardó. Al pasar 1 MB queda la mitad más nueva. Se puede borrar.
-- **Lo que sale de la PC:** el texto del pedido y la descripción de las acciones, que van a Gemini. La búsqueda de apps y archivos se hace acá.
+- **Audio:** la grabación va a `$XDG_RUNTIME_DIR`, que está en memoria, y se borra antes de enviarla. En el historial queda solo el texto que entendió Gemini.
+- **Lo que sale de la PC:** el audio o el texto del pedido, solo al pedir algo, y la descripción de las acciones, que van a Gemini. La búsqueda de apps y archivos se hace acá.
 
 **Desactivarlo:** `systemctl --user disable --now rh-asistente`.
 
@@ -496,6 +507,7 @@ Hyprland --verify-config -c /ruta/al/archivo.lua
 |---|---|
 | `Super + Enter` | Pantalla completa (también con el Enter numérico) |
 | `Super + Shift + D` | Menú de logout |
+| `Super + Espacio` (mantener) | Hablarle al asistente |
 | `Super + KP_Add / KP_Multiply / KP_Subtract` | Temperatura de color |
 
 ### Apps y menús

@@ -6,6 +6,7 @@
 #   nivel         "directo" corre enseguida; "confirmar" espera 5 segundos y se puede cancelar
 #   comando       programa y argumentos, cada uno por separado. No pasa por un shell:
 #                 no hay |, >, && ni $VARIABLE. {nombre} se reemplaza por ese argumento
+#                 Para abrir un programa usar gio launch, como en abrir_app
 #   comando_segun en lugar de comando: uno distinto por cada opción de un argumento
 #   comando_con   el que se usa si llega ese argumento opcional
 #
