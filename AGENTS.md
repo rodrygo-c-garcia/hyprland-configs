@@ -5,6 +5,7 @@ Personalización sobre **HyDE**: HyDE aporta la base (temas, barra, menús, ataj
 - **Stack**: Hyprland 0.57 + HyDE (config en **Lua**) + Zsh + Starship + AMD
 - **Guía completa**: `DOCUMENTACION.md`
 - **Neovim, tmux y `rh-dev`**: `TERMINAL.md`
+- **Qué cambió, por qué y qué aplicar en cada PC**: `CAMBIOS.md`
 
 > La config es Lua. Los `.conf` antiguos de Hyprland (`hyprland.conf`, `userprefs.conf`, `keybindings.conf`, `windowrules.conf`, `monitors.conf`, `hyde.conf`, `init-services.conf`, `workspaces.conf`) ya no se cargan. No crearlos ni sugerirlos.
 
@@ -65,6 +66,8 @@ El autostart (`hl.on("hyprland.start", ...)`) solo corre al iniciar sesión, no 
 - Repo público `rodrygo-c-garcia/hyprland-configs`, rama `master`. Conventional commits. Nunca commitear secretos.
 - `.gitignore` funciona como lista de permitidos: se versiona solo lo propio. No agregar archivos que HyDE marca `sync` o que genera.
 - Layouts de `hyprlock/` y `shaders/` propios: prefijo `rh-`.
+- **Después de un `git pull` o de clonar:** leer `CAMBIOS.md` y correr su comprobación. Lo que va fuera de esta carpeta no se instala solo.
+- **Al cambiar algo:** agregar su entrada en `CAMBIOS.md`, en el mismo commit.
 
 ## Actualizar HyDE
 

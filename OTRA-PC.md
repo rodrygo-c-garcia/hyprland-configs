@@ -47,7 +47,7 @@ git switch -c otra-pc
 git add -A && git commit -m "chore: ajustes de esta PC"
 ```
 
-Para traer después las novedades de la otra PC: `git fetch origin && git merge origin/master`.
+Para traer después las novedades de la otra PC: `git fetch origin && git merge origin/master`. Después, seguir [`CAMBIOS.md`](CAMBIOS.md) para aplicar lo que va fuera del repo.
 
 ## 5. Lo que está fuera del repo
 
