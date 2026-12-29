@@ -1,5 +1,5 @@
 [Unit]
-Description=Robot en pantalla del asistente
+Description=Pixel, el robot en pantalla de rh-asistente
 PartOf=graphical-session.target
 After=graphical-session.target rh-asistente.service
 

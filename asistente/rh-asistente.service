@@ -1,5 +1,5 @@
 [Unit]
-Description=Asistente de voz y texto del escritorio
+Description=Pixel, asistente de voz y texto del escritorio
 PartOf=graphical-session.target
 After=graphical-session.target
 

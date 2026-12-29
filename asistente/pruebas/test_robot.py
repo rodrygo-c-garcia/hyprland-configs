@@ -54,62 +54,81 @@ class Estados(unittest.TestCase):
 
     def ver(self):
         v = self.vista
-        return v.cara, v.estado, v.corto
+        return v.cara, v.estado, v.lineas, v.secundario, v.fila
 
-    def test_cara_y_texto_de_cada_estado(self):
+    def test_que_muestra_en_cada_estado(self):
+        """Cara, etiqueta, frase principal, línea secundaria y fila de acción."""
         casos = [
-            ("reposo", {}, ("reposo", "En espera", "En espera")),
-            ("escuchando", {}, ("escucha", "Te escucho", "Te escucho")),
-            ("pensando", {"id": 1, "texto": "hola"}, ("piensa", "Pensando", "Pensando")),
-            ("entendido", {"id": 1, "texto": "hola"}, ("piensa", "Entendido", "Entendido")),
-            ("ejecutando", {"id": 1, "accion": "abrir_app"}, ("piensa", "Ejecutando: abrir app", "Ejecutando")),
+            ("escuchando", {}, ("escucha", "Te escucho", ["Soltá la tecla para enviar"], "", ())),
+            ("pensando", {"id": 1, "texto": ""}, ("piensa", "Pensando", [], "", ())),
+            ("entendido", {"id": 1, "texto": "hola"}, ("piensa", "Entendido", ["«hola»"], "", ())),
+            ("ejecutando", {"id": 1, "accion": "abrir_app"}, ("piensa", "Ejecutando", ["Abrir app"], "«hola»", ())),
             ("confirmando", {"id": 1, "accion": "suspender", "segundos": 5},
-             ("pregunta", "Suspender en 5 segundos", "En 5 segundos")),
-            ("confirmando", {"id": 1, "accion": "suspender", "segundos": 1},
-             ("pregunta", "Suspender en 1 segundo", "En 1 segundo")),
-            ("listo", {"id": 1, "texto": "x: hecho"}, ("bien", "Listo", "Listo")),
-            ("error", {"id": 1, "texto": "No."}, ("falla", "Hubo un problema", "Problema")),
-            ("error", {"id": 1, "texto": "x: cancelado", "cancelada": True}, ("reposo", "Cancelado", "Cancelado")),
+             ("pregunta", "Cuenta regresiva", ["Suspender en 5 segundos"], "«hola»", ("cancelar",))),
+            ("confirmando", {"id": 1, "accion": "suspender", "segundos": 1, "texto": "Suspendo en 1 segundo"},
+             ("pregunta", "Cuenta regresiva", ["Suspendo en 1 segundo"], "«hola»", ("cancelar",))),
+            ("listo", {"id": 1, "texto": "Uno\nDos"}, ("bien", "Listo", ["Uno", "Dos"], "«hola»", ())),
+            ("error", {"id": 1, "texto": "No."}, ("falla", "Hubo un problema", ["No."], "«hola»", ("descartar",))),
+            ("error", {"id": 1, "texto": "x: cancelado", "cancelada": True},
+             ("reposo", "Cancelado", ["x: cancelado"], "«hola»", ())),
+            ("pensando", {"id": 2, "texto": "chau"}, ("piensa", "Pensando", ["«chau»"], "", ())),
         ]
         for estado, datos, esperado in casos:
             self.llegan((estado, datos))
             self.assertEqual(self.ver(), esperado, estado)
 
+    def test_la_cara_nunca_va_sola(self):
+        for siempre in (False, True):
+            for nombre in robot.DEMOS:
+                vista = robot.vista_de_demo(nombre, self.ahora, siempre)
+                self.assertTrue(not vista.en_pantalla or vista.estado, nombre)
+                vista.cerrar()
+                self.assertTrue(not vista.en_pantalla or vista.estado, nombre)
+
+    def test_al_escribir_la_fila_tiene_el_cuadro_y_no_pierde_el_boton(self):
+        self.vista.alternar()
+        self.assertEqual(self.ver(), ("reposo", "Pixel: ¿en qué te ayudo?", [], "", ("entrada",)))
+        self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 5}))
+        self.assertEqual(self.vista.fila, ("entrada", "cancelar"))
+        self.llegan(("error", {"id": 1, "texto": "No."}))
+        self.assertEqual(self.vista.fila, ("entrada", "descartar"))
+        self.vista.cerrar()
+        self.assertEqual(self.vista.fila, ())
+
     def test_un_estado_nuevo_del_servicio_no_rompe_nada(self):
         self.llegan(("otro", {}))
-        self.assertEqual(self.vista.cara, "piensa")
-        self.assertEqual(self.vista.corto, "Trabajando")
+        self.assertEqual((self.vista.cara, self.vista.estado), ("piensa", "Trabajando"))
 
     def test_orden_escrita_muestra_pedido_y_resultado(self):
-        self.llegan(("pensando", {"id": 1, "texto": "bajá el brillo"}))
-        self.assertEqual((self.vista.pedido, self.vista.lineas), ("bajá el brillo", []))
-        self.llegan(("ejecutando", {"id": 1, "accion": "brillo"}),
-                    ("listo", {"id": 1, "texto": "brillo: hecho\nvolumen: hecho"}), ("reposo", {}))
-        self.assertEqual(self.vista.pedido, "bajá el brillo")
-        self.assertEqual(self.vista.lineas, ["brillo: hecho", "volumen: hecho"])
-        self.assertEqual(self.vista.cara, "bien")  # el reposo que sigue no lo borra
+        self.llegan(("pensando", {"id": 1, "texto": "bajá el brillo"}),
+                    ("ejecutando", {"id": 1, "accion": "brillo"}),
+                    ("listo", {"id": 1, "texto": "Brillo al 45 %\nVolumen al 30 %"}), ("reposo", {}))
+        # El reposo que sigue no lo borra.
+        self.assertEqual(self.ver(), (
+            "bien", "Listo", ["Brillo al 45 %", "Volumen al 30 %"], "«bajá el brillo»", ()))
         self.assertFalse(self.vista.abierto)
 
-    def test_orden_por_voz_abre_muestra_lo_oido_y_cierra_sola(self):
+    def test_orden_por_voz_muestra_lo_oido_y_se_va_sola(self):
         self.llegan(("escuchando", {}))
-        self.assertTrue(self.vista.abierto)
+        self.assertTrue(self.vista.en_pantalla)
         self.llegan(("pensando", {"id": 1, "texto": ""}), ("entendido", {"id": 1, "texto": "subí el volumen"}))
-        self.assertEqual(self.vista.pedido, "«subí el volumen»")
-        self.llegan(("listo", {"id": 1, "texto": "volumen: hecho", "oido": "subí el volumen"}), ("reposo", {}))
+        self.assertEqual(self.vista.lineas, ["«subí el volumen»"])
+        self.llegan(("listo", {"id": 1, "texto": "Volumen al 80 %", "oido": "subí el volumen"}), ("reposo", {}))
+        self.assertEqual((self.vista.lineas, self.vista.secundario), (["Volumen al 80 %"], "«subí el volumen»"))
         self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO - 0.1, False)
-        self.assertTrue(self.vista.abierto)
+        self.assertTrue(self.vista.en_pantalla)
         self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, False)
-        self.assertFalse(self.vista.abierto)
-        self.assertEqual((self.vista.cara, self.vista.lineas, self.vista.pedido), ("reposo", [], ""))
+        self.assertFalse(self.vista.en_pantalla)
+        self.assertEqual((self.vista.cara, self.vista.lineas, self.vista.secundario), ("reposo", [], ""))
 
     def test_no_cierra_mientras_se_lo_usa(self):
         self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
         self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, True)
-        self.assertTrue(self.vista.abierto)
+        self.assertTrue(self.vista.en_pantalla)
         self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO + 1, False)
-        self.assertTrue(self.vista.abierto)  # vuelve a contar desde que se dejó de usar
+        self.assertTrue(self.vista.en_pantalla)  # vuelve a contar desde que se dejó de usar
         self.vista.tic(self.ahora + 2 * robot.SEGUNDOS_RESULTADO, False)
-        self.assertFalse(self.vista.abierto)
+        self.assertFalse(self.vista.en_pantalla)
 
     def test_lo_que_abrio_el_usuario_tambien_se_va_despues_de_la_orden(self):
         self.vista.alternar()
@@ -121,10 +140,10 @@ class Estados(unittest.TestCase):
         self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, False)
         self.assertFalse(self.vista.en_pantalla)
 
-    def test_el_detalle_va_debajo_de_la_frase(self):
+    def test_el_detalle_va_debajo_en_lugar_de_lo_oido(self):
         for estado in ("listo", "error"):  # simulada y fallida
-            self.llegan((estado, {"id": 1, "texto": "Frase", "detalle": "x: correría: y"}))
-            self.assertEqual(self.vista.lineas, ["Frase", "x: correría: y"])
+            self.llegan((estado, {"id": 1, "oido": "hola", "texto": "Frase", "detalle": "x: correría: y"}))
+            self.assertEqual((self.vista.lineas, self.vista.secundario), (["Frase"], "x: correría: y"))
 
     def test_en_reposo_no_esta_en_pantalla(self):
         self.assertFalse(self.vista.en_pantalla)
@@ -161,6 +180,7 @@ class Estados(unittest.TestCase):
         self.assertFalse(self.vista.en_pantalla)
 
     def test_cerrar_el_panel_con_una_orden_en_curso_deja_el_robot(self):
+        self.vista.alternar()
         self.llegan(("escuchando", {}), ("pensando", {"id": 1, "texto": ""}))
         self.vista.cerrar()
         self.assertEqual((self.vista.abierto, self.vista.en_pantalla), (False, True))
@@ -168,26 +188,27 @@ class Estados(unittest.TestCase):
     def test_siempre_visible(self):
         self.vista = robot.Vista(siempre=True)
         self.assertTrue(self.vista.en_pantalla)
+        self.assertEqual(self.ver(), ("reposo", "Pixel: en espera", [], "", ()))
         self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
         self.vista.tic(self.ahora + 4, False)
-        self.assertEqual((self.vista.en_pantalla, self.vista.abierto, self.vista.cara), (True, False, "reposo"))
+        self.assertEqual((self.vista.en_pantalla, self.vista.estado), (True, "Pixel: en espera"))
         self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora)
-        self.assertTrue(self.vista.en_pantalla)
+        self.assertEqual((self.vista.en_pantalla, self.vista.estado), (True, "Sin conexión"))
 
     def test_pedido_escrito_con_el_cursor_puesto_no_se_cierra(self):
-        self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
+        self.vista.alternar()
         self.vista.enviar("otra cosa")
-        self.assertEqual((self.vista.cara, self.vista.pedido, self.vista.lineas), ("piensa", "otra cosa", []))
+        self.assertEqual(self.ver(), ("piensa", "Pensando", ["«otra cosa»"], "", ("entrada",)))
         self.llegan(("listo", {"id": 2, "texto": "y"}))
         self.vista.tic(self.ahora + 100, True)
-        self.assertTrue(self.vista.abierto)
+        self.assertEqual((self.vista.abierto, self.vista.fila), (True, ("entrada",)))
 
     def test_el_error_queda_hasta_cerrarlo_o_12_segundos(self):
         fallo = (("escuchando", {}), ("pensando", {"id": 1, "texto": ""}),
                  ("error", {"id": 1, "texto": "No hay conexión con Gemini."}), ("reposo", {}))
         self.llegan(*fallo)
         self.vista.tic(self.ahora + 11.9, False)
-        self.assertTrue(self.vista.abierto)
+        self.assertTrue(self.vista.en_pantalla)
         self.assertEqual((self.vista.cara, self.vista.lineas), ("falla", ["No hay conexión con Gemini."]))
         self.vista.cerrar()
         self.assertEqual((self.vista.cara, self.vista.en_pantalla, self.vista.lineas), ("reposo", False, []))
@@ -198,37 +219,35 @@ class Estados(unittest.TestCase):
         self.vista.tic(self.ahora + 24, False)
         self.assertFalse(self.vista.en_pantalla)
 
-    def test_microfono_que_falla_abre_el_panel(self):
+    def test_microfono_que_falla_aparece(self):
         self.llegan(("error", {"texto": "No se pudo grabar."}), ("reposo", {}))
-        self.assertTrue(self.vista.abierto)
+        self.assertEqual((self.vista.en_pantalla, self.vista.lineas), (True, ["No se pudo grabar."]))
 
-    def test_error_de_una_orden_escrita_en_la_terminal_no_abre_el_panel(self):
+    def test_lo_que_aparece_solo_no_ofrece_escribir(self):
         self.llegan(("pensando", {"id": 1, "texto": "hola"}), ("error", {"id": 1, "texto": "No entendí."}))
-        self.assertEqual((self.vista.abierto, self.vista.cara), (False, "falla"))
+        self.assertEqual((self.vista.abierto, self.vista.foco, self.vista.cara), (False, None, "falla"))
         self.vista.alternar()
-        self.assertEqual(self.vista.lineas, ["No entendí."])
+        self.assertEqual((self.vista.foco, self.vista.lineas), ("entrada", ["No entendí."]))
 
     def test_toque_corto_vuelve_a_reposo_y_cierra(self):
         self.llegan(("escuchando", {}), ("reposo", {}))
         self.assertEqual((self.vista.abierto, self.vista.cara), (False, "reposo"))
 
-    def test_audio_por_la_terminal_tambien_abre(self):
+    def test_audio_por_la_terminal_tambien_aparece(self):
         self.llegan(("pensando", {"id": 1, "texto": ""}))
-        self.assertTrue(self.vista.abierto)
+        self.assertTrue(self.vista.en_pantalla)
 
-    def test_la_cuenta_abre_una_sola_vez_y_se_puede_cancelar(self):
+    def test_la_cuenta_no_se_puede_esconder_y_se_cancela(self):
         self.llegan(("pensando", {"id": 7, "texto": "suspendete"}))
         self.assertIsNone(self.vista.segundos)
         self.llegan(("confirmando", {"id": 7, "accion": "suspender", "segundos": 5}))
-        self.assertEqual((self.vista.abierto, self.vista.segundos, self.vista.ident), (True, 5, 7))
+        self.assertEqual((self.vista.segundos, self.vista.ident), (5, 7))
         self.assertEqual(self.vista.escape(), "cancelar")
-        self.assertTrue(self.vista.abierto)
         self.vista.cerrar()
-        self.llegan(("confirmando", {"id": 7, "accion": "suspender", "segundos": 4}))
-        self.assertEqual((self.vista.abierto, self.vista.segundos), (False, 4))  # no insiste
-        self.assertEqual(self.vista.corto, "En 4 segundos")
+        self.assertEqual((self.vista.en_pantalla, self.vista.fila), (True, ("cancelar",)))
         self.llegan(("ejecutando", {"id": 7, "accion": "suspender"}))
         self.assertIsNone(self.vista.segundos)
+        self.assertEqual(self.vista.fila, ())
 
     def test_escape_sin_cuenta_cierra(self):
         self.vista.alternar()
@@ -249,13 +268,13 @@ class Estados(unittest.TestCase):
     def test_una_orden_nueva_frena_el_cierre(self):
         self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}), ("pensando", {"id": 2, "texto": ""}))
         self.vista.tic(self.ahora + 100, False)
-        self.assertTrue(self.vista.abierto)
+        self.assertTrue(self.vista.en_pantalla)
 
     def test_alternar(self):
         self.vista.alternar()
-        self.assertEqual((self.vista.abierto, self.vista.estado), (True, "¿En qué te ayudo?"))
+        self.assertEqual((self.vista.abierto, self.vista.estado), (True, "Pixel: ¿en qué te ayudo?"))
         self.vista.alternar()
-        self.assertFalse(self.vista.abierto)
+        self.assertFalse(self.vista.en_pantalla)
 
     def test_alternar_con_el_teclado_primero_enfoca(self):
         self.assertTrue(self.vista.alternar_con_teclado(enfocado=False))  # abre
@@ -273,8 +292,7 @@ class Estados(unittest.TestCase):
         self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora)
         self.assertFalse(self.vista.en_pantalla)  # en reposo no molesta
         self.vista.alternar()
-        self.assertEqual(self.ver(), ("falla", "Sin conexión", "Sin conexión"))
-        self.assertEqual(self.vista.lineas, ["El asistente no está en marcha. Sigo intentando."])
+        self.assertEqual(self.ver(), ("falla", "Sin conexión", [robot.SIN_SERVICIO], "", ("entrada",)))
         self.vista.cerrar()
         self.assertEqual((self.vista.cara, self.vista.en_pantalla), ("falla", False))
         self.llegan(("reposo", {}))
@@ -323,10 +341,7 @@ class Estados(unittest.TestCase):
         vista.cerrar()
         self.assertIsNone(vista.foco)
 
-    def test_la_cuenta_usa_la_frase_del_servicio(self):
-        self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 5, "texto": "Suspendo en 5 segundos"}))
-        self.assertEqual(self.ver(), ("pregunta", "Suspendo en 5 segundos", "En 5 segundos"))
-        self.assertEqual(self.vista.pedido, "")
+
 
     def test_pedido_que_el_servicio_no_toma(self):
         self.vista.alternar()
@@ -340,21 +355,38 @@ class Estados(unittest.TestCase):
         self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 1}),
                     ("ejecutando", {"id": 1, "accion": "suspender"}))
         self.vista.anotar("Ya había empezado.")
-        self.llegan(("listo", {"id": 1, "texto": "suspender: hecho"}))
-        self.assertEqual(self.vista.lineas, ["suspender: hecho", "Ya había empezado."])
-        self.llegan(("pensando", {"id": 2, "texto": "x"}))
+        self.llegan(("listo", {"id": 1, "texto": "Suspendí la PC"}))
+        self.assertEqual(self.vista.lineas, ["Suspendí la PC", "Ya había empezado."])
+        self.llegan(("pensando", {"id": 2, "texto": ""}))
         self.assertEqual(self.vista.lineas, [])
 
     def test_demo_cubre_todos_los_estados(self):
         for nombre in robot.DEMOS:
             vista = robot.vista_de_demo(nombre, self.ahora)
-            self.assertTrue(vista.corto and vista.estado, nombre)
-            self.assertEqual((vista.abierto, vista.en_pantalla), (nombre != "reposo",) * 2, nombre)
-            self.assertFalse(any("(" in linea for linea in vista.lineas), nombre)
+            self.assertEqual(vista.en_pantalla, nombre != "reposo", nombre)
+            self.assertEqual(vista.abierto, nombre in ("escribir", "sin-servicio"), nombre)
         vista = robot.vista_de_demo("listo", self.ahora)
         vista.tic(self.ahora + 4, False)
         self.assertFalse(vista.en_pantalla)
 
+
+
+
+class Medidas(unittest.TestCase):
+    def test_tamanos_del_diseno(self):
+        self.assertEqual((robot.ANCHO_ROBOT, robot.ALTO_ROBOT, robot.MARGEN, robot.ANCHO_BURBUJA), (56, 60, 10, 340))
+
+    def test_la_burbuja_se_ajusta_al_texto_hasta_el_maximo(self):
+        lleno = robot.ANCHO_BURBUJA - 2 * robot.BORDE_BURBUJA
+        for natural, escribiendo, ancho in ((80, False, 80), (lleno, False, lleno), (2000, False, lleno),
+                                            (80, True, lleno)):
+            self.assertEqual(robot.ancho_de_texto(natural, escribiendo), ancho)
+
+    def test_un_resultado_largo_se_recorre_adentro(self):
+        maximo = robot.ALTO_TEXTO
+        for natural, esperado in ((20, (20, False)), (maximo, (maximo, False)), (maximo + 1, (maximo, True)),
+                                  (5000, (maximo, True))):
+            self.assertEqual(robot.alto_de_texto(natural), esperado)
 
 
 ARTE = robot.ARTE

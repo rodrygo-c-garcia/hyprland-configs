@@ -449,6 +449,12 @@ class Ordenes(Base):
             self.assertFalse(respuesta[-1]["ok"])
         self.assertEqual((self.corridos, self.gemini.pedidos), ([], []))
 
+    def test_gemini_sabe_como_se_llama(self):
+        self.pedir(texto="Pixel, subí el volumen")
+        for instruccion in (self.gemini.pedidos[0][0]["systemInstruction"]["parts"][0]["text"],
+                            rh.INSTRUCCIONES_AUDIO):
+            self.assertIn("Te llamás Pixel", instruccion)
+
     def test_pedido_a_gemini(self):
         self.pedir(texto="bajá el brillo")
         cuerpo, clave = self.gemini.pedidos[0]
@@ -912,7 +918,7 @@ class Voz(Base):
         self.assertEqual(eventos[-2]["estado"], "error")
         self.assertEqual(eventos[-2]["texto"], "No entendí qué hacer. No hice nada.")
         self.assertEqual(self.corridos, [])
-        self.assertEqual(self.avisos, [("«hola»", "No entendí qué hacer. No hice nada.")])
+        self.assertEqual(self.avisos, [("Pixel: «hola»", "No entendí qué hacer. No hice nada.")])
 
     def test_la_guardia_tambien_vale_para_la_voz(self):
         self.decir(escuchado("x"), llamada("borrar_todo"), llamada("brillo", direccion="x"))
@@ -1026,23 +1032,23 @@ class Voz(Base):
 
     def test_aviso_con_lo_oido_y_el_resultado(self):
         self.decir(escuchado("Bajá\nel brillo"), llamada("brillo", direccion="bajar"))
-        self.assertEqual(self.avisos, [("«Bajá el brillo»", "Brillo al 45 %")])
+        self.assertEqual(self.avisos, [("Pixel: «Bajá el brillo»", "Brillo al 45 %")])
 
     def test_aviso_de_una_falla_con_el_detalle(self):
         self.decir(escuchado("x"), llamada("nada", a="b"))
-        self.assertEqual(self.avisos, [("«x»", "Nada: no lo hice, esa acción no está en la lista\n"
+        self.assertEqual(self.avisos, [("Pixel: «x»", "Nada: no lo hice, esa acción no está en la lista\n"
                                                "nada (a: b): rechazado, esa acción no está en la lista")])
 
     def test_suspender_por_voz_avisa_como_cancelar(self):
         self.decir(escuchado("suspendete"), llamada("suspender"))
         self.assertEqual(len(self.avisos), 2)
-        self.assertEqual(self.avisos[0][0], "«suspendete»")
+        self.assertEqual(self.avisos[0][0], "Pixel: «suspendete»")
         self.assertIn("rh-asistente cancelar", self.avisos[0][1])
 
     def test_la_cuenta_de_una_orden_escrita_se_avisa_si_no_hay_robot_a_la_vista(self):
         self.pedir(llamada("suspender"), texto="suspendete")
         self.assertEqual(self.avisos, [
-            ("«suspendete»", "Suspendo en 5 segundos. Para cancelar: rh-asistente cancelar")])
+            ("Pixel: «suspendete»", "Suspendo en 5 segundos. Para cancelar: rh-asistente cancelar")])
         self.avisos.clear()
         cola = self.servicio.suscribir(lambda: True)  # un robot a la vista
         self.pedir(llamada("suspender"), texto="suspendete")
@@ -1218,7 +1224,7 @@ class EstadoYEventos(Base):
         self.arrancar()
         codigo, salida, _ = self.cliente("estado")
         self.assertEqual(codigo, 0)
-        self.assertIn("en marcha", salida)
+        self.assertIn("Pixel está en marcha", salida)
         self.assertIn("reposo", salida)
 
     def test_eventos_de_una_orden(self):
@@ -1273,7 +1279,7 @@ class EstadoYEventos(Base):
         segundo[1].close()
         segundo[0].close()
         self.decir(*orden)
-        self.assertEqual(self.avisos, [("«bajá el brillo»", "Brillo al 45 %")])
+        self.assertEqual(self.avisos, [("Pixel: «bajá el brillo»", "Brillo al 45 %")])
 
     def test_robot_que_se_fue_sin_eventos_de_por_medio_no_tapa_el_aviso(self):
         self.arrancar()
@@ -1281,7 +1287,7 @@ class EstadoYEventos(Base):
         lineas.close()
         conexion.close()
         self.servicio._notificar("", "prueba")
-        self.assertEqual(self.avisos, [("Asistente", "prueba")])
+        self.assertEqual(self.avisos, [("Pixel", "prueba")])
 
     def test_robot_tapado_vuelve_a_notificar_y_a_la_vista_deja(self):
         self.arrancar()
@@ -1290,8 +1296,8 @@ class EstadoYEventos(Base):
         conexion.sendall(b'{"visible": false}\n')
         self.decir(*orden)
         self.assertEqual(self.avisos, [
-            ("«suspendete»", "Suspendo en 5 segundos. Para cancelar: rh-asistente cancelar"),
-            ("«suspendete»", "Suspendí la PC")])
+            ("Pixel: «suspendete»", "Suspendo en 5 segundos. Para cancelar: rh-asistente cancelar"),
+            ("Pixel: «suspendete»", "Suspendí la PC")])
         self.avisos.clear()
         conexion.sendall(b'{"visible": true}\n')
         self.decir(*orden)
@@ -1330,8 +1336,8 @@ class EstadoYEventos(Base):
         conexion, _ = self.conectar_robot()
         self.decir(escuchado("suspendete"), llamada("suspender"))
         self.assertEqual(self.avisos, [
-            ("«suspendete»", "Suspendo en 3 segundos. Para cancelar: rh-asistente cancelar"),
-            ("«suspendete»", "Suspendí la PC")])
+            ("Pixel: «suspendete»", "Suspendo en 3 segundos. Para cancelar: rh-asistente cancelar"),
+            ("Pixel: «suspendete»", "Suspendí la PC")])
 
     def test_mirar_los_eventos_en_la_terminal_no_apaga_los_avisos(self):
         self.arrancar()

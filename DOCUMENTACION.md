@@ -413,7 +413,9 @@ systemctl --user enable --now rh-rofi-decay.timer
 
 ### Asistente de voz y texto
 
-`rh-asistente` recibe un pedido hablado o escrito ("bajá el brillo", "abrí Firefox y poné YouTube"), le pregunta a Gemini qué acciones corresponden y las ejecuta. Solo puede hacer lo que está en una lista: brillo, volumen, abrir una app, una web o un archivo, y suspender. Necesita internet.
+`rh-asistente` es el asistente del escritorio, y **Pixel** es su robot: el nombre con el que se presenta y al que se le puede hablar ("Pixel, subí el volumen"). Los archivos y los comandos se siguen llamando `rh-asistente` y `rh-asistente-robot`.
+
+Recibe un pedido hablado o escrito ("bajá el brillo", "abrí Firefox y poné YouTube"), le pregunta a Gemini qué acciones corresponden y las ejecuta. Solo puede hacer lo que está en una lista: brillo, volumen, abrir una app, una web o un archivo, y suspender. Necesita internet.
 
 HyDE no conoce estos archivos, así que no los toca al actualizar.
 
@@ -426,12 +428,12 @@ HyDE no conoce estos archivos, así que no los toca al actualizar.
 
 - El micrófono está abierto solo mientras se mantiene la tecla. Si se mantiene más de 30 segundos, corta solo y envía lo grabado.
 - Un toque de menos de 0,3 segundos se ignora.
-- El [robot](#robot-en-pantalla) muestra lo que entendió y lo que hizo. Si el robot no está en marcha, lo muestra una notificación. La cuenta regresiva de suspender se avisa siempre, también si la orden fue escrita, con cómo cancelarla.
+- [Pixel](#pixel-el-robot-en-pantalla) muestra lo que entendió y lo que hizo. Si no está en marcha, lo muestra una notificación. La cuenta regresiva de suspender se avisa siempre, también si la orden fue escrita, con cómo cancelarla.
 - Apretar la tecla durante la cuenta regresiva de suspender no la cancela. Para eso están el botón **Cancelar** del robot y `rh-asistente cancelar`.
 - Con la sesión bloqueada o la PC suspendida, la tecla no puede abrir el micrófono. Si la sesión se bloquea mientras se la mantiene, soltarla lo cierra igual y envía lo grabado.
 - Para apagar las notificaciones: `systemctl --user edit rh-asistente`, agregar `Environment=RH_ASISTENTE_AVISOS=0` debajo de `[Service]` y reiniciar el servicio.
 
-**Por texto:** con el robot (`Super + Shift + Espacio`) o desde una terminal:
+**Por texto:** con Pixel (`Super + Shift + Espacio`) o desde una terminal:
 
 ```bash
 rh-asistente pedir "bajá el brillo"
@@ -453,11 +455,11 @@ rh-asistente eventos                        # cambios de estado, un JSON por lí
 - Si el sistema rechaza una acción, por ejemplo suspender mientras algo lo impide, figura como fallida con el motivo.
 - `pedir` termina con código 0 solo si se hizo todo. Si no entendió, si hay que elegir o si se canceló, termina con 1.
 
-#### Robot en pantalla
+#### Pixel, el robot en pantalla
 
-`rh-asistente-robot` muestra en qué anda el asistente y deja escribirle. En reposo no está en pantalla, así que no tapa nada. Aparece abajo a la derecha, en el monitor que tiene el foco y sobre las ventanas, sin moverlas. `instalar.sh` lo instala junto con el asistente.
+Pixel muestra en qué anda el asistente y deja escribirle. Es el programa `rh-asistente-robot`. Mide 56 × 60 píxeles. En reposo no está en pantalla, así que no tapa nada. Aparece abajo a la derecha, en el monitor que tiene el foco y sobre las ventanas, sin moverlas. `instalar.sh` lo instala junto con el asistente.
 
-Aparece solo:
+Aparece:
 
 - mientras se mantiene `Super + Espacio` y hasta que termina esa orden;
 - con `Super + Shift + Espacio`, listo para escribir;
@@ -465,20 +467,22 @@ Aparece solo:
 
 Se va unos 4 segundos después de terminar. Un error queda 12 segundos, o hasta cerrarlo. Si el mouse está encima o el cursor está en el cuadro de texto, espera.
 
-| Cara | Texto | Qué pasa |
+Al lado del robot, una burbuja dice siempre qué pasa: el estado, lo principal y, más chico, lo que se pidió o el detalle técnico. Si el texto es largo, se recorre adentro de la burbuja. Los dos ocupan solo lo que se ve, así que los clics de al lado llegan a las ventanas.
+
+| Cara | La burbuja dice | Qué pasa |
 |---|---|---|
-| Ojos abiertos | En espera | Se lo llamó con el atajo y no hay ninguna orden en curso |
+| Ojos abiertos | Pixel: ¿en qué te ayudo? | Se lo llamó con el atajo y no hay ninguna orden en curso |
 | Ondas | Te escucho | El micrófono está abierto |
 | Tres puntos | Pensando, Entendido, Ejecutando | Está atendiendo la orden |
-| Ceja levantada, en ámbar | En 5 segundos | Cuenta regresiva: se puede cancelar |
+| Ceja levantada, en ámbar | Cuenta regresiva | Cuántos segundos faltan. Se puede cancelar |
 | Sonrisa | Listo | Hizo todo |
-| Ojos en cruz, en rojo | Problema | No hizo algo. El motivo está en el panel |
-| Ojos en cruz, en rojo | Sin conexión | El servicio `rh-asistente` no está en marcha. El robot sigue intentando solo. En reposo se ve al llamarlo |
+| Ojos en cruz, en rojo | Hubo un problema | No hizo algo, y dice el motivo |
+| Ojos en cruz, en rojo | Sin conexión | El servicio `rh-asistente` no está en marcha. Pixel sigue intentando solo. En reposo se ve al llamarlo |
 
-- **Escribir una orden:** `Super + Shift + Espacio`, escribir y `Enter`. El mismo atajo lo esconde; si el panel estaba abierto pero sin el cursor, primero pone el cursor.
-- **Cancelar:** durante la cuenta regresiva, el botón **Cancelar**. `Esc` hace lo mismo si el cursor está en el panel.
-- **Esconderlo:** `Esc`, el atajo o clic en el robot. En un error, también **Descartar**. Con una orden en curso se cierra solo el panel.
-- **Al hablar** el panel se abre sin quitarle el teclado a la ventana en uso. Para usar `Esc` ahí, primero pasar el mouse por el panel o usar el atajo.
+- **Escribir una orden:** `Super + Shift + Espacio`, escribir y `Enter`. El mismo atajo lo esconde; si el cuadro de texto estaba a la vista pero sin el cursor, primero pone el cursor. Un clic en el robot también lo llama o lo esconde.
+- **Cancelar:** durante la cuenta regresiva, el botón **Cancelar**. `Esc` hace lo mismo si la burbuja tiene el teclado.
+- **Esconderlo:** `Esc` o el atajo. En un error, también **Descartar**. Con una orden en curso no se esconde: solo se va el cuadro de texto.
+- **Al hablar** aparece sin quitarle el teclado a la ventana en uso. Para usar `Esc` ahí, primero pasar el mouse por la burbuja o usar el atajo.
 - **Tenerlo siempre a la vista:** `systemctl --user edit rh-asistente-robot`, agregar debajo de `[Service]` una línea `ExecStart=` vacía y otra `ExecStart=%h/.local/bin/rh-asistente-robot --siempre-visible`, y reiniciarlo.
 - **Pantalla completa:** el robot se esconde detrás de la ventana y su atajo no hace nada. Mientras está tapado vuelven las notificaciones, también la de la cuenta regresiva, que dice cómo cancelarla.
 - **Notificaciones:** mientras el robot está en marcha, el asistente no manda, porque el robot aparece solo. Si se lo para o queda tapado, vuelven.
@@ -551,8 +555,8 @@ Hyprland --verify-config -c /ruta/al/archivo.lua
 |---|---|
 | `Super + Enter` | Pantalla completa (también con el Enter numérico) |
 | `Super + Shift + D` | Menú de logout |
-| `Super + Espacio` (mantener) | Hablarle al asistente |
-| `Super + Shift + Espacio` | Escribirle al asistente |
+| `Super + Espacio` (mantener) | Hablarle a Pixel, el asistente |
+| `Super + Shift + Espacio` | Escribirle a Pixel |
 | `Super + KP_Add / KP_Multiply / KP_Subtract` | Temperatura de color |
 
 ### Apps y menús

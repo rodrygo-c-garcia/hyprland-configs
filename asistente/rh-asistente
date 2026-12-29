@@ -56,8 +56,10 @@ MAX_AUDIO = 8 << 20      # bytes
 CLIP = "rh-asistente-voz-"
 CARPETA_BRILLO = "/sys/class/backlight"
 
+NOMBRE = "Pixel"  # cómo se llama para las personas; los archivos y comandos siguen siendo rh-asistente
 INSTRUCCIONES = (
-    "Sos el asistente de un escritorio Linux. Convertí la orden del usuario en llamadas a las "
+    f"Te llamás {NOMBRE} y sos el asistente de un escritorio Linux. Si la orden te nombra, ignorá el "
+    "nombre: no es parte de lo que pide. Convertí la orden del usuario en llamadas a las "
     "funciones disponibles, una por cada cosa que pida y en el mismo orden. Usá solo lo que pidió: "
     "no agregues acciones. Si es un saludo, una pregunta o algo que ninguna función puede hacer, "
     "no llames a ninguna."
@@ -861,7 +863,7 @@ class Avisador:
     def __call__(self, titulo, cuerpo):
         # notify-send interpreta las barras invertidas, y el cuerpo admite marcas como <b>.
         cuerpo = html.escape(cuerpo, quote=False).replace("\\", "\\\\")
-        argv = ["notify-send", "--app-name=Asistente", "--print-id"]
+        argv = ["notify-send", f"--app-name={NOMBRE}", "--print-id"]
         with self._candado:
             if self._anterior:
                 argv.append(f"--replace-id={self._anterior}")
@@ -1384,7 +1386,7 @@ class Servicio:
 
         def tapar(t):
             return json.loads(self.serializar(t))
-        self._avisador(tapar(f"«{oido}»" if oido else "Asistente"), tapar(texto))
+        self._avisador(tapar(f"{NOMBRE}: «{oido}»" if oido else NOMBRE), tapar(texto))
         return True
 
     def limpiar_clips(self):
@@ -1541,7 +1543,7 @@ class Servicio:
             actual = self._evento["estado"]
         clave = "configurada" if self.rutas.clave.is_file() else f"falta en {self.rutas.clave}"
         return self._respuesta(
-            f"El servicio está en marcha: {actual}.\nModelo: {MODELO}\nClave: {clave}\n"
+            f"{NOMBRE} está en marcha: {actual}.\nModelo: {MODELO}\nClave: {clave}\n"
             f"Acciones: {', '.join(self._guardia.acciones)}", ok=True)
 
     @staticmethod
@@ -1753,7 +1755,7 @@ def servir(rutas):
 
 def main(argumentos=None):
     analizador = argparse.ArgumentParser(
-        prog="rh-asistente", description="Asistente del escritorio: pide acciones con palabras.")
+        prog="rh-asistente", description=f"{NOMBRE}, el asistente del escritorio: pide acciones con palabras.")
     ordenes = analizador.add_subparsers(dest="orden", required=True, metavar="orden")
     ordenes.add_parser("servir", help="deja el servicio en marcha (lo corre systemd)")
     pedir = ordenes.add_parser("pedir", help="pide algo por texto, o con un clip de voz")

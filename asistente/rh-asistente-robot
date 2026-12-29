@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Robot en pantalla del asistente: muestra qué está haciendo y deja escribirle.
+"""Pixel, el robot en pantalla de rh-asistente: muestra qué está haciendo y deja escribirle.
 
   rh-asistente-robot                  lo deja en marcha (lo corre systemd); aparece cuando hace falta
-  rh-asistente-robot --alternar       abre o cierra el panel del que está en marcha (lo corre el atajo)
+  rh-asistente-robot --alternar       lo llama para escribirle, o lo esconde (lo corre el atajo)
   rh-asistente-robot --simular        igual que el primero, pero sus pedidos no ejecutan nada
   rh-asistente-robot --siempre-visible  no se esconde en reposo
   rh-asistente-robot --demo ESTADO    muestra un estado de ejemplo, sin el servicio
@@ -23,6 +23,7 @@ from pathlib import Path
 
 SEGUNDOS_RESULTADO = 4   # lo que queda en pantalla un resultado antes de irse solo
 SEGUNDOS_ERROR = 12
+NOMBRE = "Pixel"
 MAX_TEXTO = 2000         # el mismo límite que pone el servicio
 SIN_SERVICIO = "El asistente no está en marcha. Sigo intentando."
 OTRA_VERSION = "El asistente instalado es de otra versión. Correr asistente/instalar.sh."
@@ -39,8 +40,7 @@ class Vista:
 
     def __init__(self, siempre=False):
         self._siempre = siempre
-        self.abierto = False
-        self._solo = False     # el panel se abrió solo: un toque corto de la tecla lo cierra
+        self.abierto = False   # lo llamó el usuario para escribirle
         self._limpiar()
 
     def _limpiar(self):
@@ -50,8 +50,8 @@ class Vista:
         self.segundos = None   # los que faltan para ejecutar; solo durante la cuenta
         self.vence = None      # cuándo se borra el resultado
         self._dura = 0         # los segundos que se le dieron
-        self._accion = self._anuncio = ""
         self._resultado = []
+        self._detalle = ""
         self._nota = ""
 
     # Lo que se dibuja
@@ -69,31 +69,39 @@ class Vista:
 
     @property
     def estado(self):
-        """Línea de estado del panel."""
-        if self.fase == "reposo" and self.abierto:
-            return "¿En qué te ayudo?"
-        if self.fase == "confirmando":
-            return self._anuncio or f"{humano(self._accion).capitalize()} {self.corto.lower()}"
-        if self.fase == "ejecutando":
-            return f"Ejecutando: {humano(self._accion)}"
-        return "Hubo un problema" if self.fase == "error" else self.corto
+        """Etiqueta de la burbuja. Siempre hay una: la cara nunca va sola."""
+        if self.fase == "reposo":
+            return f"{NOMBRE}: ¿en qué te ayudo?" if self.abierto else f"{NOMBRE}: en espera"
+        return {"escuchando": "Te escucho", "pensando": "Pensando", "entendido": "Entendido",
+                "ejecutando": "Ejecutando", "confirmando": "Cuenta regresiva", "listo": "Listo",
+                "error": "Hubo un problema", "cancelada": "Cancelado", "sin_servicio": "Sin conexión",
+                }.get(self.fase, "Trabajando")
 
     @property
-    def corto(self):
-        """Texto debajo del robot: la cara nunca va sola."""
-        if self.fase == "confirmando":
-            return f"En {self.segundos} segundo{'' if self.segundos == 1 else 's'}"
-        return {"reposo": "En espera", "escuchando": "Te escucho", "pensando": "Pensando",
-                "entendido": "Entendido", "ejecutando": "Ejecutando", "listo": "Listo", "error": "Problema",
-                "cancelada": "Cancelado", "sin_servicio": "Sin conexión"}.get(self.fase, "Trabajando")
+    def _dicho(self):
+        return f"«{self.pedido}»" if self.pedido else ""
 
     @property
     def lineas(self):
-        return self._resultado + ([self._nota] if self._nota else [])
+        """Lo principal."""
+        lineas = [self._dicho] if self._dicho and self.fase in ("pensando", "entendido") else self._resultado
+        return lineas + ([self._nota] if self._nota else [])
+
+    @property
+    def secundario(self):
+        """Lo que va debajo, más chico: el detalle técnico si hay, o lo que se pidió."""
+        return self._detalle or ("" if self._dicho in self.lineas else self._dicho)
+
+    @property
+    def fila(self):
+        """La última fila: el cuadro para escribir si lo llamó el usuario, y el botón que haga falta."""
+        return (*(["entrada"] if self.abierto else []),
+                *(["cancelar"] if self.segundos is not None else []),
+                *(["descartar"] if self.fase == "error" else []))
 
     @property
     def foco(self):
-        """Dónde va el teclado: siempre a escribir, también si hay un botón a la vista.
+        """Dónde va el teclado: a escribir si se lo llamó para eso, también si hay un botón a la vista.
 
         Así un Enter nunca cancela ni descarta sin querer.
         """
@@ -103,15 +111,12 @@ class Vista:
 
     def evento(self, evento, ahora):
         estado = evento.get("estado")
-        anterior = self.fase
         if estado == "reposo":
             # Llega pegado a cada resultado, que se tiene que poder leer.
-            if anterior not in ("listo", "error", "cancelada"):
+            if self.fase not in ("listo", "error", "cancelada"):
                 vence, dura = self.vence, self._dura
                 self._limpiar()
-                if self._solo:
-                    self.cerrar()
-                elif self.abierto:  # el servicio volvió antes de que se fuera: se va igual
+                if self.abierto:  # el servicio volvió antes de que se fuera: se va igual
                     self.vence, self._dura = vence, dura
             return
         if estado in ("escuchando", "pensando"):
@@ -119,29 +124,27 @@ class Vista:
         self.fase = "cancelada" if evento.get("cancelada") else str(estado)
         self.ident = evento.get("id")
         self.segundos = evento.get("segundos") if estado == "confirmando" else None
-        self._accion = evento.get("accion", "")
         self.vence = None
+        accion = humano(evento.get("accion", "")).capitalize()
         texto = str(evento.get("texto") or "")
-        self._anuncio = texto if estado == "confirmando" else ""
-        oido = texto if estado == "entendido" else evento.get("oido")
-        if oido:
-            self.pedido = f"«{oido}»"
-        elif estado == "pensando":
+        self._detalle = str(evento.get("detalle") or "")
+        if estado in ("pensando", "entendido"):
             self.pedido = texto
+        elif evento.get("oido"):
+            self.pedido = evento["oido"]
         if estado == "escuchando":
-            self._resultado = ["Soltá la tecla para enviar."]
+            self._resultado = ["Soltá la tecla para enviar"]
+        elif estado == "ejecutando":
+            self._resultado = [accion]
         elif estado == "confirmando":
-            self._resultado = ["Se hace al terminar la cuenta, salvo que lo canceles."]
+            plural = "" if self.segundos == 1 else "s"
+            self._resultado = [texto or f"{accion} en {self.segundos} segundo{plural}"]
         elif estado in ("listo", "error"):
-            self._resultado = texto.splitlines() + str(evento.get("detalle") or "").splitlines()
+            self._resultado = texto.splitlines()
         else:
             self._resultado = []
         if self.fase in ("listo", "cancelada", "error"):
             self._vencer(ahora)
-        hablada = estado == "escuchando" or (estado == "pensando" and not texto)
-        falla_de_voz = estado == "error" and self.ident is None
-        if hablada or falla_de_voz or (estado == "confirmando" and anterior != "confirmando"):
-            self._abrir_solo()
 
     def _vencer(self, ahora):
         self._dura = SEGUNDOS_RESULTADO if self.fase in ("listo", "cancelada") else SEGUNDOS_ERROR
@@ -165,7 +168,6 @@ class Vista:
         self._limpiar()
         self.fase = "pensando"
         self.pedido = texto
-        self._solo = False
 
     def fallo_al_pedir(self, motivo, ahora):
         self.fase = "error"
@@ -175,14 +177,11 @@ class Vista:
     def anotar(self, nota):
         self._nota = nota
 
-    # El panel
-
-    def _abrir_solo(self):
-        if not self.abierto:
-            self.abierto = self._solo = True
+    # Llamarlo y esconderlo
 
     def cerrar(self):
-        self.abierto = self._solo = False
+        """Lo esconde, salvo que haya una orden en curso: ahí solo saca el cuadro de texto."""
+        self.abierto = False
         self.vence = None
         if self.fase in ("listo", "error", "cancelada"):
             self._limpiar()
@@ -191,13 +190,11 @@ class Vista:
         if self.abierto:
             self.cerrar()
         else:
-            self.abierto, self._solo = True, False
+            self.abierto = True
 
     def alternar_con_teclado(self, enfocado):
-        """Devuelve True si después hay que poner el cursor en el panel."""
-        if self.abierto and (not enfocado or self.segundos is not None):
-            self._solo = False
-        else:
+        """Devuelve True si después hay que poner el cursor en el cuadro de texto."""
+        if not self.abierto or (enfocado and self.segundos is None):
             self.alternar()
         return self.abierto
 
@@ -217,18 +214,18 @@ class Vista:
             self.cerrar()
 
 
-PEDIDO_DEMO = {"id": 1, "texto": "Bajá el brillo y abrí Firefox"}
+PEDIDO_DEMO = {"id": 1, "texto": "Poné el brillo al 45 % y abrí Firefox"}
 CUENTA_DEMO = [("pensando", {"id": 1, "texto": "Suspendé la PC"}),
                ("confirmando", {"id": 1, "accion": "suspender", "segundos": 4, "texto": "Suspendo en 4 segundos"})]
 DEMOS = {
     "reposo": [],
-    "panel": [],
+    "escribir": [],
     "escuchando": [("escuchando", {})],
     "pensando": [("pensando", PEDIDO_DEMO)],
     "ejecutando": [("pensando", PEDIDO_DEMO), ("ejecutando", {"id": 1, "accion": "abrir_app"})],
     "confirmando": CUENTA_DEMO,
     "listo": [("escuchando", {}), ("listo", {
-        "id": 1, "oido": "Bajá el brillo y abrí Firefox",
+        "id": 1, "oido": PEDIDO_DEMO["texto"],
         "texto": "Brillo al 45 %\nAbrí Firefox"})],
     "error": [("pensando", PEDIDO_DEMO),
               ("error", {"id": 1, "texto": "No hay conexión con Gemini. Revisar internet. No hice nada."})],
@@ -243,7 +240,7 @@ def vista_de_demo(nombre, ahora, siempre=False):
         vista.evento({"estado": estado, **datos}, ahora)
     if nombre == "sin-servicio":
         vista.sin_servicio(SIN_SERVICIO, ahora)
-    vista.abierto = nombre != "reposo"
+    vista.abierto = nombre in ("escribir", "sin-servicio")
     return vista
 
 
@@ -556,9 +553,29 @@ def pedir_alternar(ruta):
 
 # --- Pantalla ----------------------------------------------------------------
 
-ANCHO_ROBOT, ALTO_ROBOT = 116, 124
-MARGEN_DERECHO, MARGEN_ABAJO = 28, 18
-ANCHO_PANEL, COLA = 560, 12  # COLA es la punta del panel que señala al robot
+# Son dos superficies pegadas, robot y burbuja: una sola dejaría arriba del robot una zona
+# transparente que atraparía los clics.
+ANCHO_ROBOT, ALTO_ROBOT = 56, 60
+MARGEN = 10            # hasta los bordes de la pantalla
+SEPARACION = 8         # entre el robot y la burbuja
+ANCHO_BURBUJA = 340    # como mucho
+BORDE_BURBUJA = 15     # relleno más línea, de cada lado
+# Píxel transparente alrededor de la burbuja. Cuando cambia de tamaño, Hyprland anima el cambio
+# estirando el último píxel de la orilla: sin esto se ve un bloque del color de la línea.
+AIRE = 1
+ALTO_TEXTO = 200       # desde acá el texto se recorre adentro de la burbuja
+
+
+def ancho_de_texto(natural, escribiendo):
+    """La burbuja se ajusta a lo que dice; para escribir usa todo el ancho."""
+    maximo = ANCHO_BURBUJA - 2 * BORDE_BURBUJA
+    return maximo if escribiendo else min(natural, maximo)
+
+
+def alto_de_texto(natural):
+    """(alto, si hay que recorrerlo)."""
+    return min(natural, ALTO_TEXTO), natural > ALTO_TEXTO
+
 
 # Cada ventana lleva la clase de su tono, que define --estado y --orilla: así cambiar de cara
 # no obliga a GTK a leer el estilo de nuevo.
@@ -566,24 +583,20 @@ ESTILO = """
 window.rh-robot, window.rh-panel { background: none; box-shadow: none; }
 .rh-robot *, .rh-panel * { font-family: Inter, "Cantarell", sans-serif; }
 .rh-robot button { all: unset; }
-.rh-robot .corto { font: 600 13px "JetBrainsMono Nerd Font", monospace; color: var(--estado); background: @fondo;
-  border: 1px solid var(--orilla); border-radius: 9px; padding: 3px 4px; margin-top: 6px; }
-.rh-robot button:hover .corto { border-color: var(--estado); }
-.rh-panel .hoja { background: @fondo; border: 2px solid var(--orilla); border-radius: 14px; padding: 20px 22px; }
-.rh-panel .cola { background: @fondo; border: solid var(--orilla); border-width: 2px 2px 0 0; transform: rotate(45deg); }
-.rh-panel .estado { font: 600 14px "JetBrainsMono Nerd Font", monospace; color: var(--estado); }
-.rh-panel .pedido { font-size: 16px; color: @apagado; margin-top: 10px; }
-.rh-panel .linea { font-size: 16px; color: @texto; padding: 7px 0; }
-.rh-panel .linea + .linea { border-top: 1px solid @linea; }
-.rh-panel .lineas { margin-top: 8px; }
+.rh-panel .burbuja { background: @fondo; border: 2px solid var(--orilla); border-radius: 12px 12px 4px 12px;
+  padding: 9px 13px; }
+.rh-panel .estado { font: 600 12px "JetBrainsMono Nerd Font", monospace; color: var(--estado); padding: 1px 0; }
+.rh-panel .principal { font-size: 15px; color: @texto; }
+.rh-panel .secundario { font-size: 13px; color: @apagado; padding-top: 1px; }
+.rh-panel .fila { margin-top: 8px; }
 .rh-panel scrolledwindow, .rh-panel viewport { background: none; border: none; }
-.rh-panel entry { all: unset; min-height: 44px; padding: 0 14px; margin-top: 16px; border-radius: 9px;
-  font-size: 16px; color: @texto; caret-color: @texto; background: @campo; border: 1px solid @borde; }
+.rh-panel entry { all: unset; min-height: 34px; padding: 0 10px; border-radius: 8px;
+  font-size: 14px; color: @texto; caret-color: @texto; background: @campo; border: 1px solid @borde; }
 .rh-panel.con-teclado entry:focus-within { border-color: var(--estado); }
 .rh-panel entry placeholder { color: @apagado; }
 .rh-panel entry selection { background: @linea; color: @texto; }
-.rh-panel button { all: unset; min-height: 24px; padding: 8px 16px; margin-top: 12px; border-radius: 9px;
-  border: 1px solid @borde; color: @texto; font-size: 15px; font-weight: 600; }
+.rh-panel button { all: unset; min-height: 26px; padding: 4px 14px; border-radius: 8px;
+  border: 1px solid @borde; color: @texto; font-size: 14px; font-weight: 600; }
 .rh-panel button:hover, .rh-panel button:focus-visible { border-color: @texto; }
 .rh-panel button.cancelar { background: @ambar; border-color: @ambar; color: @sobre_ambar; }
 """
@@ -625,10 +638,9 @@ def correr(vista, ruta, simular=False, instancia=None):
         valor.parse(color)
         return valor
 
-    trazo = Gsk.Stroke.new(5)
+    trazo = Gsk.Stroke.new(6)
     trazo.set_line_cap(Gsk.LineCap.ROUND)
     trazo.set_line_join(Gsk.LineJoin.ROUND)
-    trazo_fino = Gsk.Stroke.new(2)
     trazo_medio = Gsk.Stroke.new(4)
     trazo_medio.set_line_cap(Gsk.LineCap.ROUND)
 
@@ -640,19 +652,17 @@ def correr(vista, ruta, simular=False, instancia=None):
         forma("M60 10V3", "#8b98a5", trazo_medio),
         forma("M24 10h72a16 16 0 0 1 16 16v50a16 16 0 0 1-16 16h-72a16 16 0 0 1-16-16v-50a16 16 0 0 1 16-16Z",
               "#c3ccd2"),
-        forma("M8 74v2a16 16 0 0 0 16 16h72a16 16 0 0 0 16-16v-2a16 16 0 0 1-16 10H24A16 16 0 0 1 8 74Z", "#8f9ba5"),
-        *(forma("M29 19h62a11 11 0 0 1 11 11v34a11 11 0 0 1-11 11h-62a11 11 0 0 1-11-11v-34a11 11 0 0 1 11-11Z", *c)
-          for c in ((PANTALLA,), ("#66737e", trazo_fino))),
+        forma("M29 19h62a11 11 0 0 1 11 11v34a11 11 0 0 1-11 11h-62a11 11 0 0 1-11-11v-34a11 11 0 0 1 11-11Z",
+              PANTALLA),
         forma("M50 92h20v8H50z", "#66737e"),
         forma("M34 100h52a8 8 0 0 1 8 8v4a8 8 0 0 1-8 8H34a8 8 0 0 1-8-8v-4a8 8 0 0 1 8-8Z", "#c3ccd2"),
-        forma("M42 110h20", "#66737e", trazo_medio),
     ]
-    luces = Gsk.Path.parse("M56 4a4 4 0 0 1 8 0a4 4 0 0 1-8 0ZM74.5 110a3.5 3.5 0 0 1 7 0a3.5 3.5 0 0 1-7 0Z")
-    puntos = [Gsk.Path.parse(f"M{x - 5} 47a5 5 0 0 1 10 0a5 5 0 0 1-10 0Z") for x in (42, 60, 78)]
+    luz = Gsk.Path.parse("M55 5a5 5 0 0 1 10 0a5 5 0 0 1-10 0Z")
+    puntos = [Gsk.Path.parse(f"M{x - 6} 47a6 6 0 0 1 12 0a6 6 0 0 1-12 0Z") for x in (40, 60, 80)]
     quietas = {
-        "bien": Gsk.Path.parse("M36 46q7-10 14 0M70 46q7-10 14 0M51 58q9 7 18 0"),
-        "pregunta": Gsk.Path.parse("M43 42v10M77 42v10M70 32l13-3M54 63h12"),
-        "falla": Gsk.Path.parse("M37 40l11 11M48 40L37 51M72 40l11 11M83 40L72 51"),
+        "bien": Gsk.Path.parse("M36 45q8-12 16 0M68 45q8-12 16 0M50 59q10 8 20 0"),
+        "pregunta": Gsk.Path.parse("M44 41v12M76 41v12M68 29l15-4M52 65h16"),
+        "falla": Gsk.Path.parse("M36 37l14 14M50 37L36 51M70 37l14 14M84 37L70 51"),
     }
 
     class Robot(Gtk.Widget):
@@ -663,7 +673,7 @@ def correr(vista, ruta, simular=False, instancia=None):
             hoja.scale(self.get_width() / 120, self.get_height() / 128)
             for camino, color, linea in cuerpo:
                 self._poner(hoja, camino, color, linea)
-            self._poner(hoja, luces, self.tono)
+            self._poner(hoja, luz, self.tono)
             if self.cara == "piensa":
                 for i, punto in enumerate(puntos):
                     color = self.tono.copy()
@@ -672,19 +682,19 @@ def correr(vista, ruta, simular=False, instancia=None):
                         color.alpha = 0.35 + 0.65 * max(0, 1 - abs(fase - 0.35) / 0.35)
                     self._poner(hoja, punto, color)
             elif self.cara == "escucha":
-                self._rayas(hoja, ((36, 7), (48, 14), (60, 10), (72, 16), (84, 7)), lambda i: (
+                self._rayas(hoja, ((32, 8), (46, 16), (60, 10), (74, 18), (88, 8)), lambda i: (
                     1 if self.momento is None
                     else 0.8 + 0.35 * (1 - 2 * abs((self.momento / 1.4 + i % 2 * 0.18) % 1 * 2 - 1))))
             elif self.cara in quietas:
                 self._poner(hoja, quietas[self.cara], self.tono, trazo)
             else:
                 cierre = 1 if self.momento is None else max(0.1, abs(1 - self.momento / 0.15))
-                self._rayas(hoja, ((43, 6), (77, 6)), lambda i: cierre)
+                self._rayas(hoja, ((46, 8), (74, 8)), lambda i: cierre)
 
         def _rayas(self, hoja, rayas, escala):
             for i, (x, alto) in enumerate(rayas):
                 alto *= escala(i)
-                self._poner(hoja, Gsk.Path.parse(f"M{x} {46 - alto:.2f}V{46 + alto:.2f}"), self.tono, trazo)
+                self._poner(hoja, Gsk.Path.parse(f"M{x} {47 - alto:.2f}V{47 + alto:.2f}"), self.tono, trazo)
 
         @staticmethod
         def _poner(hoja, camino, color, linea=None):
@@ -702,7 +712,7 @@ def correr(vista, ruta, simular=False, instancia=None):
             self.colores = leer_paleta(ruta_paleta())
             self.estilo = Gtk.CssProvider()
             self.estilo.load_from_string(armar_estilo(self.colores))
-            self.tono_puesto = self.lineas_puestas = self.animando = None
+            self.tono_puesto = self.animando = None
             self.reloj_dibujo = self.reloj_cierre = self.reloj_paleta = 0
             self.pantalla = Gdk.Display.get_default()
             # Por encima del gtk.css que instala HyDE con cada tema.
@@ -716,14 +726,14 @@ def correr(vista, ruta, simular=False, instancia=None):
             # Al enchufar un monitor, Hyprland avisa antes de que GTK lo conozca.
             self.pantalla.get_monitors().connect("items-changed", lambda *_: self.mostrar())
 
-        def ventana(self, aplicacion, clase, derecha, abajo):
+        def ventana(self, aplicacion, clase, derecha):
             ventana = Gtk.Window(application=aplicacion, resizable=False, decorated=False)
             ventana.add_css_class(clase)
             Capa.init_for_window(ventana)
             Capa.set_namespace(ventana, "rh-asistente-robot")
             Capa.set_layer(ventana, Capa.Layer.TOP)
             Capa.set_keyboard_mode(ventana, Capa.KeyboardMode.NONE)
-            for borde, margen in ((Capa.Edge.RIGHT, derecha), (Capa.Edge.BOTTOM, abajo)):
+            for borde, margen in ((Capa.Edge.RIGHT, derecha), (Capa.Edge.BOTTOM, MARGEN)):
                 Capa.set_anchor(ventana, borde, True)
                 Capa.set_margin(ventana, borde, margen)
             # Al desenchufar el monitor el compositor cierra la ventana: se esconde y se vuelve a poner.
@@ -737,46 +747,42 @@ def correr(vista, ruta, simular=False, instancia=None):
 
         def armar_robot(self, aplicacion):
             self.robot = Robot(width_request=ANCHO_ROBOT, height_request=ALTO_ROBOT)
-            self.corto = Gtk.Label(css_classes=["corto"], ellipsize=3)
-            caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            caja.append(self.robot)
-            caja.append(self.corto)
-            boton = Gtk.Button(child=caja, focusable=False)
-            boton.connect("clicked", lambda *_: self.hacer(vista.alternar))
-            self.chica = self.ventana(aplicacion, "rh-robot", MARGEN_DERECHO, MARGEN_ABAJO)
+            boton = Gtk.Button(child=self.robot, focusable=False)
+            boton.connect("clicked", self.tocar)
+            self.chica = self.ventana(aplicacion, "rh-robot", MARGEN)
             self.chica.set_child(boton)
             self.mouse_robot = Gtk.EventControllerMotion()
             self.chica.add_controller(self.mouse_robot)
 
         def armar_panel(self, aplicacion):
             def texto(clase):
-                # Con max_width_chars=1 el ancho lo pone el panel y no la frase más larga.
-                return Gtk.Label(css_classes=[clase], xalign=0, wrap=True, wrap_mode=2, natural_wrap_mode=1,
-                                 max_width_chars=1, hexpand=True)
-            self.nuevo_texto = texto
-            self.estado, self.pedido = texto("estado"), texto("pedido")
-            self.lineas = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["lineas"])
-            self.rollo = Gtk.ScrolledWindow(child=self.lineas, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                            propagate_natural_height=True, max_content_height=320)
-            self.boton_cancelar = Gtk.Button(label="Cancelar", css_classes=["cancelar"], halign=Gtk.Align.START,
-                                             focus_on_click=False)
-            self.boton_cancelar.connect("clicked", lambda *_: self.cancelar())
-            self.boton_descartar = Gtk.Button(label="Descartar", halign=Gtk.Align.START, focus_on_click=False)
-            self.boton_descartar.connect("clicked", lambda *_: self.hacer(vista.cerrar))
-            self.entrada = Gtk.Entry(placeholder_text="Preguntá o pedí algo", max_length=MAX_TEXTO)
-            self.entrada.connect("activate", lambda *_: self.enviar())
+                # El ancho lo pone llenar(); max_width_chars=1 evita que lo estire la frase más larga.
+                return Gtk.Label(css_classes=[clase], xalign=0, wrap=True, wrap_mode=2, max_width_chars=1)
+            self.estado, self.principal, self.secundario = map(texto, ("estado", "principal", "secundario"))
+            textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            textos.append(self.principal)
+            textos.append(self.secundario)
+            self.rollo = Gtk.ScrolledWindow(child=textos, hscrollbar_policy=Gtk.PolicyType.NEVER)
 
-            hoja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["hoja"],
-                           width_request=ANCHO_PANEL, margin_end=COLA)
-            for parte in (self.estado, self.pedido, self.rollo, self.boton_cancelar, self.boton_descartar,
-                          self.entrada):
-                hoja.append(parte)
-            cola = Gtk.Box(css_classes=["cola"], width_request=16, height_request=16, can_target=False,
-                           halign=Gtk.Align.END, valign=Gtk.Align.END, margin_end=5, margin_bottom=72)
-            capas = Gtk.Overlay(child=hoja)
-            capas.add_overlay(cola)
-            self.panel = self.ventana(aplicacion, "rh-panel", MARGEN_DERECHO + ANCHO_ROBOT + 4, MARGEN_ABAJO)
-            self.panel.set_child(capas)
+            self.entrada = Gtk.Entry(placeholder_text="Preguntá o pedí algo", max_length=MAX_TEXTO,
+                                     hexpand=True, width_chars=1)
+            self.entrada.connect("activate", lambda *_: self.enviar())
+            boton_cancelar = Gtk.Button(label="Cancelar", css_classes=["cancelar"], focus_on_click=False)
+            boton_cancelar.connect("clicked", lambda *_: self.cancelar())
+            boton_descartar = Gtk.Button(label="Descartar", focus_on_click=False)
+            boton_descartar.connect("clicked", lambda *_: self.hacer(vista.cerrar))
+            self.controles = {"entrada": self.entrada, "cancelar": boton_cancelar, "descartar": boton_descartar}
+            self.fila = Gtk.Box(spacing=8, css_classes=["fila"])
+            for control in self.controles.values():
+                self.fila.append(control)
+
+            burbuja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["burbuja"],
+                              margin_top=AIRE, margin_bottom=AIRE, margin_start=AIRE, margin_end=AIRE)
+            for parte in (self.estado, self.rollo, self.fila):
+                burbuja.append(parte)
+            self.panel = self.ventana(aplicacion, "rh-panel", MARGEN + ANCHO_ROBOT + SEPARACION - AIRE)
+            Capa.set_margin(self.panel, Capa.Edge.BOTTOM, MARGEN - AIRE)
+            self.panel.set_child(burbuja)
             self.panel.connect("notify::is-active", self.cambio_el_teclado)
             teclas = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
             teclas.connect("key-pressed", self.tecla)
@@ -796,11 +802,21 @@ def correr(vista, ruta, simular=False, instancia=None):
         def alternar_con_teclado(self):
             if self.tapado:
                 return  # no se vería: escribir a ciegas es peor que nada
-            enfocar = vista.alternar_con_teclado(self.panel.is_active())
-            if enfocar:
-                # Hyprland le da el teclado al panel al aparecer: si ya estaba, aparece de nuevo.
+            vista.alternar_con_teclado(self.panel.is_active())
+            self.llamado()
+
+        def tocar(self, *_):
+            """Clic en el robot."""
+            vista.alternar()
+            self.llamado()
+
+        def llamado(self):
+            """Muestra el cambio y, si quedó para escribir, pone el cursor."""
+            if vista.foco and not self.panel.is_active():
+                # Hyprland le da el teclado a la burbuja al aparecer: si ya estaba, aparece de nuevo.
                 self.panel.set_visible(False)
-            self.actualizar(con_teclado=enfocar)
+            self.actualizar(con_teclado=bool(vista.foco))
+            self.enfocar()
 
         def pantallas(self, monitor, tapado):
             self.monitor, self.tapado = monitor, tapado
@@ -843,8 +859,11 @@ def correr(vista, ruta, simular=False, instancia=None):
                 self.panel.remove_css_class("con-teclado")
 
         def enfocar(self):
+            """El teclado va a donde diga la vista. Si no es para escribir, tampoco a un botón."""
             if vista.foco:
-                {"entrada": self.entrada}[vista.foco].grab_focus()
+                self.controles[vista.foco].grab_focus()
+            else:
+                self.panel.set_focus(None)
 
         def cancelar(self):
             if not instancia:
@@ -866,21 +885,30 @@ def correr(vista, ruta, simular=False, instancia=None):
             self.mostrar(con_teclado)
 
         def llenar(self):
-            self.corto.set_text(vista.corto)
-            self.estado.set_text(vista.estado)
-            self.pedido.set_text(vista.pedido)
-            self.pedido.set_visible(bool(vista.pedido))
-            if vista.lineas != self.lineas_puestas:
-                self.lineas_puestas = vista.lineas
-                while hijo := self.lineas.get_first_child():
-                    self.lineas.remove(hijo)
-                for linea in vista.lineas:
-                    etiqueta = self.nuevo_texto("linea")
-                    etiqueta.set_text(linea)
-                    self.lineas.append(etiqueta)
-            self.rollo.set_visible(bool(vista.lineas))
-            self.boton_cancelar.set_visible(vista.segundos is not None)
-            self.boton_descartar.set_visible(vista.fase == "error")
+            contenido = {self.estado: vista.estado, self.principal: "\n".join(vista.lineas),
+                         self.secundario: vista.secundario}
+            for etiqueta, texto in contenido.items():
+                etiqueta.set_text(texto)
+                etiqueta.set_visible(bool(texto))
+            self.rollo.set_visible(bool(vista.lineas or vista.secundario))
+            for nombre, control in self.controles.items():
+                control.set_visible(nombre in vista.fila)
+            self.fila.set_visible(bool(vista.fila))
+            # El tamaño justo: lo que sobre sería una zona transparente que atrapa clics.
+            botones = [c.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+                       for n, c in self.controles.items() if n in vista.fila and n != "entrada"]
+            ancho = ancho_de_texto(
+                max([e.create_pango_layout(t).get_pixel_size()[0] + 1 for e, t in contenido.items()] + botones),
+                vista.abierto)
+            altos = []
+            for etiqueta, texto in contenido.items():
+                etiqueta.set_size_request(ancho, -1)
+                if texto and etiqueta is not self.estado:
+                    altos.append(etiqueta.measure(Gtk.Orientation.VERTICAL, ancho)[1])
+            alto, recorrer = alto_de_texto(sum(altos))
+            self.rollo.set_policy(Gtk.PolicyType.NEVER,
+                                  Gtk.PolicyType.AUTOMATIC if recorrer else Gtk.PolicyType.NEVER)
+            self.rollo.set_size_request(ancho, alto)
             self.robot.cara = vista.cara
             tono = TONO.get(vista.cara, "acento")
             self.robot.tono = rgba(self.colores[f"cara_{tono}"])
@@ -906,9 +934,9 @@ def correr(vista, ruta, simular=False, instancia=None):
         def mostrar(self, con_teclado=False):
             """Pone cada ventana en su monitor, o la esconde. Escondida no deja nada en pantalla."""
             monitor = next((m for m in self.pantalla.get_monitors() if m.get_connector() == self.monitor), None)
-            for ventana, va in ((self.chica, vista.en_pantalla), (self.panel, vista.abierto)):
+            for ventana, va in ((self.chica, vista.en_pantalla), (self.panel, vista.en_pantalla)):
                 va = va and not self.tapado
-                # Mientras se escribe, el panel no se va a otro monitor.
+                # Mientras se escribe no se va a otro monitor.
                 if monitor and monitor != Capa.get_monitor(ventana) and not self.panel.is_active():
                     ventana.set_visible(False)
                     Capa.set_monitor(ventana, monitor)
@@ -919,8 +947,6 @@ def correr(vista, ruta, simular=False, instancia=None):
                         Capa.set_keyboard_mode(
                             ventana, Capa.KeyboardMode.ON_DEMAND if con_teclado else Capa.KeyboardMode.NONE)
                     ventana.present()
-                    if con_teclado and ventana is self.panel:
-                        self.enfocar()
                 elif not va and ventana.get_visible():
                     ventana.set_visible(False)
             self.animar()
@@ -1011,10 +1037,10 @@ def correr(vista, ruta, simular=False, instancia=None):
 
 def main(argumentos=None):
     analizador = argparse.ArgumentParser(
-        prog="rh-asistente-robot", description="Robot en pantalla del asistente. Sin opciones, lo deja en marcha.")
+        prog="rh-asistente-robot", description=f"{NOMBRE}, el robot en pantalla de rh-asistente. Sin opciones, lo deja en marcha.")
     modo = analizador.add_mutually_exclusive_group()
     modo.add_argument("--alternar", action="store_true",
-                      help="abre o cierra el panel del robot que ya está en marcha, con el cursor listo para escribir")
+                      help="llama al que ya está en marcha, listo para escribirle, o lo esconde")
     modo.add_argument("--demo", choices=DEMOS, metavar="ESTADO",
                       help=f"muestra un estado de ejemplo, sin el servicio: {', '.join(DEMOS)}")
     modo.add_argument("--simular", action="store_true", help="los pedidos muestran lo que harían, sin ejecutar nada")
