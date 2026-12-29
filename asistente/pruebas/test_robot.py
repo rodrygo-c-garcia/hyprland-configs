@@ -292,6 +292,37 @@ class Estados(unittest.TestCase):
         self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora + 13)
         self.assertFalse(self.vista.en_pantalla)
 
+    def test_si_se_corta_con_un_resultado_a_la_vista_se_va_igual(self):
+        for estado, segundos in (("listo", 4), ("error", 12)):
+            for abre_el_usuario in (False, True):
+                self.setUp()
+                if abre_el_usuario:
+                    self.vista.alternar()
+                self.llegan(("escuchando", {}), (estado, {"id": 1, "texto": "x"}))
+                self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora + 1)
+                self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora + 3)
+                self.vista.tic(self.ahora + segundos - 0.1, False)
+                self.assertTrue(self.vista.en_pantalla)
+                self.vista.tic(self.ahora + segundos, False)
+                self.assertFalse(self.vista.en_pantalla, (estado, abre_el_usuario))
+
+    def test_si_el_servicio_vuelve_antes_el_panel_tambien_se_va(self):
+        self.vista.alternar()
+        self.llegan(("pensando", {"id": 1, "texto": "x"}), ("listo", {"id": 1, "texto": "x"}))
+        self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora + 1)
+        self.llegan(("reposo", {}))
+        self.assertEqual((self.vista.cara, self.vista.abierto), ("reposo", True))
+        self.vista.tic(self.ahora + 4, False)
+        self.assertFalse(self.vista.en_pantalla)
+
+    def test_el_teclado_va_siempre_al_cuadro_de_texto(self):
+        for nombre in robot.DEMOS:
+            vista = robot.vista_de_demo(nombre, self.ahora)
+            vista.alternar_con_teclado(enfocado=False)
+            self.assertEqual((vista.abierto, vista.foco), (True, "entrada"), nombre)
+        vista.cerrar()
+        self.assertIsNone(vista.foco)
+
     def test_la_cuenta_usa_la_frase_del_servicio(self):
         self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 5, "texto": "Suspendo en 5 segundos"}))
         self.assertEqual(self.ver(), ("pregunta", "Suspendo en 5 segundos", "En 5 segundos"))

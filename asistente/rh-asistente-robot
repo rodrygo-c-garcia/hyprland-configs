@@ -91,6 +91,14 @@ class Vista:
     def lineas(self):
         return self._resultado + ([self._nota] if self._nota else [])
 
+    @property
+    def foco(self):
+        """Dónde va el teclado: siempre a escribir, también si hay un botón a la vista.
+
+        Así un Enter nunca cancela ni descarta sin querer.
+        """
+        return "entrada" if self.abierto else None
+
     # Lo que pasa
 
     def evento(self, evento, ahora):
@@ -99,9 +107,12 @@ class Vista:
         if estado == "reposo":
             # Llega pegado a cada resultado, que se tiene que poder leer.
             if anterior not in ("listo", "error", "cancelada"):
+                vence, dura = self.vence, self._dura
                 self._limpiar()
                 if self._solo:
                     self.cerrar()
+                elif self.abierto:  # el servicio volvió antes de que se fuera: se va igual
+                    self.vence, self._dura = vence, dura
             return
         if estado in ("escuchando", "pensando"):
             self._limpiar()
@@ -137,9 +148,12 @@ class Vista:
         self.vence = ahora + self._dura
 
     def sin_servicio(self, motivo, ahora):
-        """Se cortó o sigue cortado. Solo aparece por eso si había una orden en curso."""
+        """Se cortó o sigue cortado. Solo aparece por eso si había una orden en curso.
+
+        Si había un resultado a la vista, se va cuando le tocaba a ese resultado.
+        """
         en_curso = self.fase not in ("reposo", "sin_servicio", "listo", "cancelada", "error")
-        vence, dura = (self.vence, self._dura) if self.fase == "sin_servicio" else (None, 0)
+        vence, dura = self.vence, self._dura
         self._limpiar()
         self.fase = "sin_servicio"
         self._resultado = [motivo]
@@ -744,9 +758,10 @@ def correr(vista, ruta, simular=False, instancia=None):
             self.lineas = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["lineas"])
             self.rollo = Gtk.ScrolledWindow(child=self.lineas, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                             propagate_natural_height=True, max_content_height=320)
-            self.boton_cancelar = Gtk.Button(label="Cancelar", css_classes=["cancelar"], halign=Gtk.Align.START)
+            self.boton_cancelar = Gtk.Button(label="Cancelar", css_classes=["cancelar"], halign=Gtk.Align.START,
+                                             focus_on_click=False)
             self.boton_cancelar.connect("clicked", lambda *_: self.cancelar())
-            self.boton_descartar = Gtk.Button(label="Descartar", halign=Gtk.Align.START)
+            self.boton_descartar = Gtk.Button(label="Descartar", halign=Gtk.Align.START, focus_on_click=False)
             self.boton_descartar.connect("clicked", lambda *_: self.hacer(vista.cerrar))
             self.entrada = Gtk.Entry(placeholder_text="Preguntá o pedí algo", max_length=MAX_TEXTO)
             self.entrada.connect("activate", lambda *_: self.enviar())
@@ -823,9 +838,13 @@ def correr(vista, ruta, simular=False, instancia=None):
             """Al recibir el teclado, el cursor va al cuadro de texto; sin él, no se lo marca."""
             if self.panel.is_active():
                 self.panel.add_css_class("con-teclado")
-                self.entrada.grab_focus()
+                self.enfocar()
             else:
                 self.panel.remove_css_class("con-teclado")
+
+        def enfocar(self):
+            if vista.foco:
+                {"entrada": self.entrada}[vista.foco].grab_focus()
 
         def cancelar(self):
             if not instancia:
@@ -900,6 +919,8 @@ def correr(vista, ruta, simular=False, instancia=None):
                         Capa.set_keyboard_mode(
                             ventana, Capa.KeyboardMode.ON_DEMAND if con_teclado else Capa.KeyboardMode.NONE)
                     ventana.present()
+                    if con_teclado and ventana is self.panel:
+                        self.enfocar()
                 elif not va and ventana.get_visible():
                     ventana.set_visible(False)
             self.animar()
