@@ -31,11 +31,11 @@ hl.bind(MOD .. " + SHIFT + D", hl.dsp.exec_cmd(hyde.sh.session.logout.launcher()
 -- Solo soltar lleva "locked": con la sesión bloqueada no se puede abrir el micrófono,
 -- pero si se bloquea mientras se habla, soltar la tecla igual lo cierra.
 _F = {description = "[Personalizado] asistente de voz: mantener para hablar"}
-hl.bind(MOD .. " + SPACE", hl.dsp.exec_cmd("rh-asistente grabar iniciar"), _F)
+hl.bind(MOD .. " + SPACE", hl.dsp.exec_cmd("hypr-pixel record start"), _F)
 _F = {description = "[Personalizado] asistente de voz: soltar para enviar", release = true, locked = true}
-hl.bind(MOD .. " + SPACE", hl.dsp.exec_cmd("rh-asistente grabar terminar"), _F)
+hl.bind(MOD .. " + SPACE", hl.dsp.exec_cmd("hypr-pixel record stop"), _F)
 _F = {description = "[Personalizado] asistente: abrir o cerrar el robot para escribirle"}
-hl.bind(MOD .. " + SHIFT + SPACE", hl.dsp.exec_cmd("rh-asistente-robot --alternar"), _F)
+hl.bind(MOD .. " + SHIFT + SPACE", hl.dsp.exec_cmd("hypr-pixel-robot --toggle"), _F)
 
 -- Quita el atajo del selector de layouts de bloqueo de HyDE (sigue en el menú de Waybar): abre una pantalla de bloqueo
 -- por cada opción recorrida y puede dejar la cuenta bloqueada por intentos fallidos.

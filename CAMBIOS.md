@@ -24,7 +24,7 @@ ver rofi-adaptativo 'cmp $r/rofi-adaptativo/rh-rofi-decay ~/.local/bin/rh-rofi-d
   cmp $r/rofi-adaptativo/rh-rofi-decay.service ~/.config/systemd/user/rh-rofi-decay.service &&
   cmp $r/rofi-adaptativo/rh-rofi-decay.timer ~/.config/systemd/user/rh-rofi-decay.timer &&
   systemctl --user is-active rh-rofi-decay.timer'
-ver pixel-opcional 'systemctl --user is-active rh-asistente.service && systemctl --user is-active rh-asistente-robot.service'
+ver pixel-opcional 'systemctl --user is-active hypr-pixel.service && systemctl --user is-active hypr-pixel-robot.service'
 ver boton-logout 'cmp $r/hyde-scripts/uwsm ~/.config/hyde/scripts/uwsm && test -x ~/.config/hyde/scripts/uwsm'
 ver pantalla-de-bloqueo 'grep "LAYOUT_PATH=.*rh-sf-pro" $r/hyprlock.conf'
 ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && grep hypr/frases.txt ~/.config/fastfetch/config.jsonc'
