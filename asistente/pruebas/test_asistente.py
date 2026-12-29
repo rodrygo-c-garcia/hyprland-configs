@@ -8,9 +8,11 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import itertools
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -130,6 +132,10 @@ class Base(unittest.TestCase):
         pantalla = self.raiz / "backlight" / "panel"
         pantalla.mkdir(parents=True)
         (pantalla / "max_brightness").write_text("255\n")
+        # Cada cliente es un proceso nuevo: acá corren todos en el mismo y hay que simularlo.
+        momento = mock.patch.object(rh, "momento_de_arranque", itertools.count(1000.0).__next__)
+        momento.start()
+        self.addCleanup(momento.stop)
         brillo = mock.patch.object(rh, "CARPETA_BRILLO", self.raiz / "backlight", create=True)
         brillo.start()
         self.addCleanup(brillo.stop)
@@ -635,6 +641,14 @@ class Privacidad(Base):
         self.assertIn("La clave de Gemini tiene un formato inválido", errores)
         self.assertNotIn("rara", salida + errores)
 
+    def test_clave_abierta_despues_de_arrancar(self):
+        self.arrancar()
+        self.rutas.clave.chmod(0o644)
+        codigo, salida, errores = self.pedir(llamada("volumen", direccion="subir"))
+        self.assertEqual((codigo, salida), (1, ""))
+        self.assertIn(f"chmod 600 {self.rutas.clave}", errores)
+        self.assertEqual((self.gemini.pedidos, self.corridos), ([], []))
+
     def test_historial(self):
         self.pedir(llamada("brillo", direccion="bajar"), texto="bajá el brillo")
         (linea,) = self.historial()
@@ -808,6 +822,12 @@ class Voz(Base):
         self.cliente("grabar", "terminar")
         self.hasta_reposo()
 
+    def test_soltar_y_apretar_en_el_mismo_instante(self):
+        for accion in ("terminar", "iniciar"):
+            list(rh.hablar(self.rutas.socket, {"orden": "grabar", "accion": accion, "momento": 20.0}))
+        self.addCleanup(self.servicio.cerrar)
+        self.assertEqual(self.grabador.clips, [])
+
     def test_grabar_en_la_cuenta_no_cancela_nada(self):
         en_cuenta, seguir = threading.Event(), threading.Event()
 
@@ -872,6 +892,74 @@ class Voz(Base):
             self.assertEqual(codigo, 1)
             self.assertNotIn("privado", errores)
         self.assertEqual(self.gemini.pedidos, [])
+
+    def test_audio_corto_tiene_su_mensaje(self):
+        clip = self.raiz / "corto.wav"
+        escribir_wav(clip, 0.1)
+        codigo, _, errores = self.cliente("pedir", "--audio", str(clip))
+        self.assertEqual(codigo, 1)
+        self.assertIn("demasiado corto", errores)
+        self.assertNotIn("hasta 30 segundos", errores)
+        self.assertEqual(self.gemini.pedidos, [])
+
+    def test_wav_danado(self):
+        danado = bytes.fromhex(
+            "5249464624ff000057415645666d74201000880001000100803e0000007d0000"
+            "0200100064617461007d0000000000fe") + b"\0" * 350
+        self.assertIsNone(rh.segundos_de_wav(danado))
+        clip = self.raiz / "danado.wav"
+        clip.write_bytes(danado)
+        codigo, _, errores = self.cliente("pedir", "--audio", str(clip))
+        self.assertEqual(codigo, 1)
+        self.assertIn("El audio tiene que ser un archivo WAV", errores)
+
+    def test_cerrar_justo_despues_de_soltar_no_deja_el_clip(self):
+        real = self.grabador.terminar
+
+        def lento(proceso):
+            time.sleep(0.2)
+            real(proceso)
+        self.grabador.terminar = lento
+        self.gemini.partes = [escuchado("x"), llamada("volumen", direccion="subir")]
+        self.cliente("grabar", "iniciar")
+        self.cliente("grabar", "terminar")
+        self.servicio.cerrar()
+        self.assertEqual(list(self.raiz.glob("rh-asistente-voz-*")), [])
+        time.sleep(0.05)
+        self.assertEqual((self.gemini.pedidos, self.corridos), ([], []))
+        # Y ya no se puede volver a abrir el micrófono.
+        self.assertEqual(self.cliente("grabar", "iniciar")[0], 1)
+        self.assertEqual(len(self.grabador.clips), 1)
+
+    def test_al_arrancar_corta_la_grabacion_que_quedo_abierta(self):
+        def proceso(clip, nombre="pw-record"):
+            """Un proceso inofensivo que en la lista de procesos parece pw-record."""
+            hijo = subprocess.Popen([nombre, "-c", "import time; time.sleep(20)", str(clip)],
+                                    executable=sys.executable)
+            self.addCleanup(hijo.wait)
+            self.addCleanup(hijo.kill)
+            return hijo
+        clips = [self.raiz / f"rh-asistente-voz-{n}.wav" for n in range(5)]
+        nuestro = proceso(clips[0])
+        ajenos = [proceso(self.raiz / "otro.wav"), proceso(clips[2], "editor")]
+        for clip, pid in zip(clips, (nuestro.pid, ajenos[0].pid, ajenos[1].pid, "x", 2 ** 22 + 1)):
+            clip.touch()
+            clip.with_suffix(".pid").write_text(str(pid))
+        self.servicio.limpiar_clips()
+        self.assertEqual(nuestro.wait(5), -9)
+        self.assertEqual([a.poll() for a in ajenos], [None, None])
+        self.assertEqual(list(self.raiz.glob("rh-asistente-voz-*")), [])
+
+    def test_guarda_el_pid_mientras_graba(self):
+        self.grabador.empezar = lambda ruta: (escribir_wav(ruta, 1), mock.Mock(pid=4321))[1]
+        self.gemini.partes = [escuchado("x")]
+        self.cliente("grabar", "iniciar")
+        (archivo,) = self.raiz.glob("rh-asistente-voz-*.pid")
+        self.assertEqual(archivo.read_text(), "4321")
+        self.assertEqual(archivo.stat().st_mode & 0o777, 0o600)
+        self.cliente("grabar", "terminar")
+        self.hasta_reposo()
+        self.assertEqual(list(self.raiz.glob("rh-asistente-voz-*")), [])
 
     def test_cerrar_el_servicio_corta_la_grabacion(self):
         self.cliente("grabar", "iniciar")

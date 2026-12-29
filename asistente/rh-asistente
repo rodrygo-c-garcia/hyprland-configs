@@ -22,6 +22,7 @@ import json
 import os
 import queue
 import re
+import select
 import shlex
 import signal
 import socket
@@ -667,6 +668,32 @@ class Grabacion:
     inicio: float
     fin: threading.Event = field(default_factory=threading.Event)
     descartada: bool = False
+    guardada: threading.Event = field(default_factory=threading.Event)  # micrófono cerrado y clip borrado
+
+
+def borrar_clip(ruta):
+    ruta.unlink(missing_ok=True)
+    ruta.with_suffix(".pid").unlink(missing_ok=True)
+
+
+def cortar_grabador_abandonado(ruta):
+    """Cierra el pw-record de un servicio que murió mientras grababa en ese clip."""
+    try:
+        pid = int(ruta.with_suffix(".pid").read_text())
+        proceso = os.pidfd_open(pid)
+    except (OSError, ValueError, OverflowError):
+        return  # no quedó anotado o ya terminó
+    try:
+        # Se mira con el proceso ya tomado: ese número puede ser hoy de otro programa.
+        partes = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        if os.path.basename(partes[0]) == b"pw-record" and os.fsencode(ruta) in partes:
+            signal.pidfd_send_signal(proceso, signal.SIGKILL)
+            select.select([proceso], [], [], 2)
+            avisar_error("se cortó una grabación que había quedado abierta")
+    except OSError:
+        pass
+    finally:
+        os.close(proceso)
 
 
 def segundos_de_wav(datos):
@@ -676,7 +703,7 @@ def segundos_de_wav(datos):
             # Se cuenta lo que hay: el encabezado puede haber quedado sin completar.
             cuadros = len(clip.readframes(clip.getnframes())) / (clip.getsampwidth() * clip.getnchannels())
             return cuadros / clip.getframerate()
-    except (wave.Error, EOFError, ZeroDivisionError):
+    except Exception:  # wave falla de muchas formas con un archivo dañado
         return None
 
 
@@ -952,6 +979,8 @@ class Servicio:
         self._ultima_suelta = None
         self._candado = threading.Lock()  # protege lo de abajo
         self._grabacion = None
+        self._clips = []  # grabaciones con el micrófono abierto o el clip en disco
+        self._cerrado = False
         self._ordenes = {}
         self._ultima = 0
         self._ultimo_clip = 0
@@ -1027,12 +1056,19 @@ class Servicio:
         ruta = self.rutas.clave
         with contextlib.suppress(OSError):  # si falta, se avisa al pedir algo
             if ruta.stat().st_mode & 0o077:
-                raise ErrorConfig(f"Otros usuarios pueden leer la clave de Gemini. Protegerla con: chmod 600 {ruta}")
+                raise ErrorConfig(self._clave_abierta())
+
+    def _clave_abierta(self):
+        return f"Otros usuarios pueden leer la clave de Gemini. Protegerla con: chmod 600 {self.rutas.clave}"
 
     def _leer_clave(self):
         ruta = self.rutas.clave
         try:
-            clave = ruta.read_text(encoding="ascii").strip()
+            with ruta.open(encoding="ascii") as archivo:
+                # También acá, y no solo al arrancar: los permisos pueden cambiar después.
+                if os.fstat(archivo.fileno()).st_mode & 0o077:
+                    raise ErrorGemini(self._clave_abierta())
+                clave = archivo.read().strip()
         except FileNotFoundError:
             clave = ""
         except OSError:
@@ -1061,7 +1097,9 @@ class Servicio:
         except (OSError, TypeError, ValueError):
             datos = b""
         segundos = segundos_de_wav(datos)
-        if segundos is None or not MIN_GRABACION <= segundos <= MAX_GRABACION + 1:
+        if segundos is not None and segundos < MIN_GRABACION:
+            return self._respuesta("El audio es demasiado corto: tiene que durar al menos 0,3 segundos.", error=True)
+        if segundos is None or segundos > MAX_GRABACION + 1:
             return self._respuesta(
                 f"El audio tiene que ser un archivo WAV de hasta {MAX_GRABACION} segundos.", error=True)
         return self._procesar_audio(datos, simular, avisar)
@@ -1082,25 +1120,35 @@ class Servicio:
             if accion == "terminar":
                 self._ultima_suelta = momento
                 return self._soltar()
-            if None not in (momento, self._ultima_suelta) and momento < self._ultima_suelta:
+            if None not in (momento, self._ultima_suelta) and momento <= self._ultima_suelta:
                 return self._respuesta("La tecla ya se había soltado.", ok=True)
             return self._apretar()
 
     def _apretar(self):
         with self._candado:
+            if self._cerrado:
+                return self._respuesta("El servicio se está cerrando.", error=True)
             if self._grabacion:
                 return self._respuesta("Ya se estaba grabando.", ok=True)
             self._ultimo_clip += 1
             ruta = self.rutas.socket.parent / f"{CLIP}{self._ultimo_clip}.wav"
+        proceso = None
         try:
             os.close(os.open(ruta, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-            grabacion = Grabacion(ruta, self._grabador.empezar(ruta), self._reloj())
+            anotador = os.open(ruta.with_suffix(".pid"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with open(anotador, "w") as archivo:
+                proceso = self._grabador.empezar(ruta)
+                archivo.write(str(getattr(proceso, "pid", "")))
+            grabacion = Grabacion(ruta, proceso, self._reloj())
         except (Fallo, OSError) as error:
-            ruta.unlink(missing_ok=True)
+            if proceso:
+                self._grabador.terminar(proceso)
+            borrar_clip(ruta)
             motivo = str(error) if isinstance(error, Fallo) else type(error).__name__
             return self._fallo_de_voz(f"No se pudo grabar: {motivo}.")
         with self._candado:
             self._grabacion = grabacion
+            self._clips.append(grabacion)
             self._publicar("escuchando")
         threading.Thread(target=self._seguir_grabacion, args=(grabacion,), daemon=True).start()
         # Mientras se habla se abre la conexión, para no esperarla después.
@@ -1119,8 +1167,6 @@ class Servicio:
         """Espera a que se suelte la tecla o pase el límite, y atiende la orden."""
         self._esperar_grabacion(grabacion.fin, MAX_GRABACION)
         with self._candado:
-            if grabacion.descartada:
-                return
             if self._grabacion is grabacion:
                 self._grabacion = None
         datos = b""
@@ -1130,7 +1176,13 @@ class Servicio:
         except OSError:
             pass
         finally:
-            grabacion.ruta.unlink(missing_ok=True)  # antes de enviarla: desde acá solo está en memoria
+            borrar_clip(grabacion.ruta)  # antes de enviarla: desde acá solo está en memoria
+            with self._candado:
+                self._clips.remove(grabacion)
+                descartada = grabacion.descartada
+            grabacion.guardada.set()
+        if descartada:
+            return
         if (segundos_de_wav(datos) or 0) < MIN_GRABACION:
             if self._reloj() - grabacion.inicio >= 1:
                 self._fallo_de_voz("No se pudo grabar. Revisar el micrófono.")
@@ -1162,19 +1214,23 @@ class Servicio:
 
     def limpiar_clips(self):
         """Borra lo que haya dejado un servicio que se cortó mientras grababa."""
-        for ruta in self.rutas.socket.parent.glob(f"{CLIP}*.wav"):
-            ruta.unlink(missing_ok=True)
+        for ruta in {r.with_suffix(".wav") for r in self.rutas.socket.parent.glob(f"{CLIP}*")}:
+            cortar_grabador_abandonado(ruta)
+            borrar_clip(ruta)
 
     def cerrar(self):
         """Al apagar el servicio: cierra el micrófono y descarta lo grabado."""
-        with self._candado:
-            grabacion, self._grabacion = self._grabacion, None
-            if grabacion:
+        with self._tecla, self._candado:  # con la tecla tomada no hay una grabación a medio abrir
+            self._cerrado = True
+            self._grabacion = None
+            pendientes = list(self._clips)
+            for grabacion in pendientes:
                 grabacion.descartada = True
-        if grabacion:
-            grabacion.fin.set()
-            self._grabador.terminar(grabacion.proceso)
-            grabacion.ruta.unlink(missing_ok=True)
+                grabacion.fin.set()
+        limite = time.monotonic() + 4
+        for grabacion in pendientes:
+            grabacion.guardada.wait(max(0, limite - time.monotonic()))
+        self.limpiar_clips()  # por si algo no llegó a cerrarse a tiempo
 
     def procesar(self, partes, texto, simular, avisar):
         """Orden completa: consulta a Gemini, revisa, ejecuta y anota. avisar() recibe los avances.

@@ -428,7 +428,7 @@ HyDE no conoce estos archivos, así que no los toca al actualizar.
 - Un toque de menos de 0,3 segundos se ignora.
 - Al terminar, una notificación muestra lo que entendió y lo que hizo. Si la orden es suspender, avisa cómo cancelarla.
 - Apretar la tecla durante la cuenta regresiva de suspender no la cancela. Para eso está `rh-asistente cancelar`.
-- Con la sesión bloqueada o la PC suspendida, el atajo no funciona. Si la sesión se bloquea con la tecla apretada, soltarla no corta: la grabación sigue hasta los 30 segundos y se envía.
+- Con la sesión bloqueada o la PC suspendida, la tecla no puede abrir el micrófono. Si la sesión se bloquea mientras se la mantiene, soltarla lo cierra igual y envía lo grabado.
 - Para apagar las notificaciones: `systemctl --user edit rh-asistente`, agregar `Environment=RH_ASISTENTE_AVISOS=0` debajo de `[Service]` y reiniciar el servicio.
 
 **Por texto:**
