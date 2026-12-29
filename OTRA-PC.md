@@ -80,6 +80,14 @@ install -Dm644 -t ~/.config/systemd/user/ rh-rofi-decay.service rh-rofi-decay.ti
 systemctl --user daemon-reload && systemctl --user enable --now rh-rofi-decay.timer
 ```
 
+**Pixel, el asistente de voz (opcional).** Está en un repo aparte, por ahora privado: hace falta la cuenta de GitHub del dueño. Clonarlo y seguir su `README.md`; necesita una clave propia de la API de Gemini, que un agente de código no debe leer ni pedir en el chat.
+
+```bash
+git clone git@github.com:rodrygo-c-garcia/hypr-pixel.git ~/Documentos/code/proyect/me/hypr-pixel
+```
+
+Los atajos ya están en `keybinds-user.lua`: saltear ese paso de su guía. Sin Pixel, no hacen nada.
+
 **Inactividad.** Reiniciar el servicio para que tome `hypridle.conf`:
 
 ```bash

@@ -24,6 +24,7 @@ ver rofi-adaptativo 'cmp $r/rofi-adaptativo/rh-rofi-decay ~/.local/bin/rh-rofi-d
   cmp $r/rofi-adaptativo/rh-rofi-decay.service ~/.config/systemd/user/rh-rofi-decay.service &&
   cmp $r/rofi-adaptativo/rh-rofi-decay.timer ~/.config/systemd/user/rh-rofi-decay.timer &&
   systemctl --user is-active rh-rofi-decay.timer'
+ver pixel-opcional 'systemctl --user is-active rh-asistente.service && systemctl --user is-active rh-asistente-robot.service'
 ver boton-logout 'cmp $r/hyde-scripts/uwsm ~/.config/hyde/scripts/uwsm && test -x ~/.config/hyde/scripts/uwsm'
 ver pantalla-de-bloqueo 'grep "LAYOUT_PATH=.*rh-sf-pro" $r/hyprlock.conf'
 ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && grep hypr/frases.txt ~/.config/fastfetch/config.jsonc'
@@ -32,6 +33,12 @@ ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && g
 ## Cambios
 
 Lo más nuevo va arriba.
+
+### 2026-12-29 · `pixel-opcional`: atajos para Pixel, el asistente de voz
+
+- **Por qué:** pedirle acciones a la compu hablando o escribiendo. Creció hasta ser un programa completo, así que vive en su propio repo y no mezclado con esta configuración.
+- **Qué hace:** acá solo hay tres atajos en `keybinds-user.lua`: mantener `Super + Espacio` para hablar, soltar para enviar y `Super + Shift + Espacio` para escribir.
+- **Aplicar:** es opcional. "Pixel, el asistente de voz", en el paso 5 de `OTRA-PC.md`. Si no se instala, los atajos no hacen nada y el `FALTA` se puede ignorar.
 
 ### 2026-12-29 · Monitor externo a 75 Hz y workspaces fijos
 

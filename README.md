@@ -25,4 +25,6 @@ Seguir [`OTRA-PC.md`](OTRA-PC.md). Incluye los pasos que quedan fuera de este re
 
 Si ya está instalada y hacés `git pull`, seguir [`CAMBIOS.md`](CAMBIOS.md): dice qué hay de nuevo y qué falta aplicar.
 
+Los atajos `Super + Espacio` y `Super + Shift + Espacio` son de [Pixel](https://github.com/rodrygo-c-garcia/hypr-pixel), un asistente de voz que se instala aparte y es opcional.
+
 La configuración de 2024, anterior a HyDE, sigue en el historial de git.

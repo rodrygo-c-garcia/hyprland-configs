@@ -437,6 +437,8 @@ Hyprland --verify-config -c /ruta/al/archivo.lua
 | `Super + Enter` | Pantalla completa (también con el Enter numérico) |
 | `Super + Shift + D` | Menú de logout |
 | `Super + KP_Add / KP_Multiply / KP_Subtract` | Temperatura de color |
+| `Super + Espacio` (mantener) | Hablarle a [Pixel](https://github.com/rodrygo-c-garcia/hypr-pixel), si está instalado |
+| `Super + Shift + Espacio` | Escribirle a Pixel |
 
 ### Apps y menús
 

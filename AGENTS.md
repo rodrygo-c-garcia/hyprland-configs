@@ -5,6 +5,7 @@ Personalización sobre **HyDE**: HyDE aporta la base (temas, barra, menús, ataj
 - **Stack**: Hyprland 0.57 + HyDE (config en **Lua**) + Zsh + Starship + AMD
 - **Guía completa**: `DOCUMENTACION.md`
 - **Neovim, tmux y `rh-dev`**: `TERMINAL.md`
+- **Pixel, el asistente de voz**: tiene repo propio, `https://github.com/rodrygo-c-garcia/hypr-pixel`. Acá van solo sus tres atajos, en `keybinds-user.lua`
 - **Qué cambió, por qué y qué aplicar en cada PC**: `CAMBIOS.md`
 
 > La config es Lua. Los `.conf` antiguos de Hyprland (`hyprland.conf`, `userprefs.conf`, `keybindings.conf`, `windowrules.conf`, `monitors.conf`, `hyde.conf`, `init-services.conf`, `workspaces.conf`) ya no se cargan. No crearlos ni sugerirlos.
