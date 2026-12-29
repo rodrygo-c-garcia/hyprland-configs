@@ -420,7 +420,7 @@ HyDE no conoce estos archivos, así que no los toca al actualizar.
 **Instalarlo**, o después de editar algo en `asistente/`:
 
 1. Guardar la clave de Gemini en `~/.config/rh-asistente/clave`, en una sola línea, y protegerla con `chmod 600 ~/.config/rh-asistente/clave`. Si otros usuarios pueden leerla, el servicio no arranca.
-2. Correr `~/.config/hypr/asistente/instalar.sh`. Si ya hay una lista de acciones instalada, la conserva; con `--forzar` la reemplaza por la del repo. Al final comprueba que el servicio quedó en marcha; si no, termina con error y dice cómo ver el motivo.
+2. Correr `~/.config/hypr/asistente/instalar.sh`. Si ya hay una lista de acciones instalada, la conserva; con `--forzar` la reemplaza por la del repo. Hace falta cuando la del repo trae algo nuevo, como los porcentajes de brillo y volumen. Al final comprueba que el servicio quedó en marcha; si no, termina con error y dice cómo ver el motivo.
 
 **Por voz:** mantener `Super + Espacio`, hablar y soltar.
 
@@ -445,30 +445,42 @@ rh-asistente eventos                        # cambios de estado, un JSON por lí
 - Suspender espera 5 segundos. Se cancela con `rh-asistente cancelar` o con `Ctrl + C` en la terminal donde se pidió. Cerrar esa terminal **no** cancela: la PC se suspende igual. Para eso está `rh-asistente cancelar`, desde cualquier otra.
 - Si hay varios archivos o apps con ese nombre, no abre ninguno y los muestra. Repetir la orden con el nombre completo.
 - La búsqueda de archivos dura hasta 4 segundos y no entra en carpetas ocultas, `node_modules` ni otros discos (tampoco en subvolúmenes de btrfs). Si no llegó a mirar todo, no abre nada y muestra lo que encontró. Para abrirlo, repetir la orden con la ruta, por ejemplo `~/Documentos/factura.pdf`.
-- Bajar el brillo se detiene en el 5%, para no dejar la pantalla a oscuras.
+- **Brillo y volumen:** con un porcentaje quedan en ese nivel ("subí el brillo al 60%", "bajá el volumen al 30%"). Sin porcentaje se mueven un paso: 10% el brillo, 5% el volumen.
+- El brillo no baja del 5%, para no dejar la pantalla a oscuras. Si se pide menos, queda en el 5% y lo dice. El volumen no pasa del 100%: pedir más se rechaza.
+- La respuesta dice el nivel que quedó de verdad, leído después del cambio: `Brillo al 5 %, el mínimo permitido (pediste 2 %)`.
+- El robot y las notificaciones muestran una frase corta. La terminal agrega el detalle técnico entre corchetes.
 - Si el sistema rechaza una acción, por ejemplo suspender mientras algo lo impide, figura como fallida con el motivo.
 - `pedir` termina con código 0 solo si se hizo todo. Si no entendió, si hay que elegir o si se canceló, termina con 1.
 
 #### Robot en pantalla
 
-`rh-asistente-robot` es el robot que está abajo a la derecha, en el monitor que tiene el foco. Muestra en qué anda el asistente y deja escribirle. Flota sobre las ventanas sin moverlas. `instalar.sh` lo instala junto con el asistente.
+`rh-asistente-robot` muestra en qué anda el asistente y deja escribirle. En reposo no está en pantalla, así que no tapa nada. Aparece abajo a la derecha, en el monitor que tiene el foco y sobre las ventanas, sin moverlas. `instalar.sh` lo instala junto con el asistente.
+
+Aparece solo:
+
+- mientras se mantiene `Super + Espacio` y hasta que termina esa orden;
+- con `Super + Shift + Espacio`, listo para escribir;
+- con cualquier orden en curso, cuenta regresiva o error, también los de la terminal.
+
+Se va unos 4 segundos después de terminar. Un error queda 12 segundos, o hasta cerrarlo. Si el mouse está encima o el cursor está en el cuadro de texto, espera.
 
 | Cara | Texto | Qué pasa |
 |---|---|---|
-| Ojos abiertos | En espera | No hay ninguna orden en curso |
+| Ojos abiertos | En espera | Se lo llamó con el atajo y no hay ninguna orden en curso |
 | Ondas | Te escucho | El micrófono está abierto |
 | Tres puntos | Pensando, Entendido, Ejecutando | Está atendiendo la orden |
 | Ceja levantada, en ámbar | En 5 segundos | Cuenta regresiva: se puede cancelar |
 | Sonrisa | Listo | Hizo todo |
 | Ojos en cruz, en rojo | Problema | No hizo algo. El motivo está en el panel |
-| Ojos en cruz, en rojo | Sin conexión | El servicio `rh-asistente` no está en marcha. El robot sigue intentando solo |
+| Ojos en cruz, en rojo | Sin conexión | El servicio `rh-asistente` no está en marcha. El robot sigue intentando solo. En reposo se ve al llamarlo |
 
-- **Escribir una orden:** `Super + Shift + Espacio`, escribir y `Enter`. También se puede hacer clic en el robot y después en el cuadro de texto. El mismo atajo cierra el panel; si estaba abierto pero sin el cursor, primero pone el cursor.
+- **Escribir una orden:** `Super + Shift + Espacio`, escribir y `Enter`. El mismo atajo lo esconde; si el panel estaba abierto pero sin el cursor, primero pone el cursor.
 - **Cancelar:** durante la cuenta regresiva, el botón **Cancelar**. `Esc` hace lo mismo si el cursor está en el panel.
-- **Cerrar el panel:** `Esc` o clic en el robot.
-- **Al hablar** se abre solo, sin quitarle el teclado a la ventana en uso, y se cierra unos 6 segundos después de terminar. Si se lo está usando, espera. Los errores quedan hasta cerrarlos.
+- **Esconderlo:** `Esc`, el atajo o clic en el robot. En un error, también **Descartar**. Con una orden en curso se cierra solo el panel.
+- **Al hablar** el panel se abre sin quitarle el teclado a la ventana en uso. Para usar `Esc` ahí, primero pasar el mouse por el panel o usar el atajo.
+- **Tenerlo siempre a la vista:** `systemctl --user edit rh-asistente-robot`, agregar debajo de `[Service]` una línea `ExecStart=` vacía y otra `ExecStart=%h/.local/bin/rh-asistente-robot --siempre-visible`, y reiniciarlo.
 - **Pantalla completa:** el robot se esconde detrás de la ventana y su atajo no hace nada. Mientras está tapado vuelven las notificaciones, también la de la cuenta regresiva de una orden por voz, que dice cómo cancelarla.
-- **Notificaciones:** mientras el robot está a la vista, el asistente no manda. Si se cierra o queda tapado, vuelven.
+- **Notificaciones:** mientras el robot está en marcha, el asistente no manda, porque el robot aparece solo. Si se lo para o queda tapado, vuelven.
 - **Colores:** salen del fondo de pantalla, de `~/.cache/hyde/wall.dcol`, y cambian con él. Si no se puede leer o el texto quedaría poco legible, usa los del diseño original. El ámbar y el rojo no siguen al fondo.
 - **Movimiento:** se apaga con `gsettings set org.gnome.desktop.interface enable-animations false`, que vale para todas las apps GTK.
 - **Verlo sin dar órdenes:** `rh-asistente-robot --demo listo` muestra un estado de ejemplo. `--help` lista los demás. `Ctrl + C` lo cierra.
@@ -484,7 +496,10 @@ rh-asistente eventos                        # cambios de estado, un JSON por lí
 descripcion = "Bloquea la pantalla."
 nivel = "directo"
 comando = ["loginctl", "lock-session"]
+frase = "Bloqueé la pantalla"
 ```
+
+`frase` es lo que se muestra al terminar bien, y es opcional. Puede llevar los argumentos de la acción entre llaves, como `"Abrí {nombre}"`.
 
 Después, `systemctl --user restart rh-asistente` y probar con `--simular`. Si la lista tiene un error, el servicio no arranca y dice cuál es en `journalctl --user -u rh-asistente`.
 

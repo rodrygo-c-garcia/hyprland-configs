@@ -132,6 +132,12 @@ class Base(unittest.TestCase):
         pantalla = self.raiz / "backlight" / "panel"
         pantalla.mkdir(parents=True)
         (pantalla / "max_brightness").write_text("255\n")
+        (pantalla / "brightness").write_text("115\n")
+        self.sonido = "Volume: 0.75\n"
+        # Nunca el wpctl de verdad: tampoco para leer.
+        leer = mock.patch.object(rh, "leer_volumen", lambda: self.sonido, create=True)
+        leer.start()
+        self.addCleanup(leer.stop)
         # Cada cliente es un proceso nuevo: acá corren todos en el mismo y hay que simularlo.
         momento = mock.patch.object(rh, "momento_de_arranque", itertools.count(1000.0).__next__)
         momento.start()
@@ -194,7 +200,7 @@ class Ordenes(Base):
     def test_accion_permitida_se_ejecuta(self):
         codigo, salida, errores = self.pedir(llamada("brillo", direccion="bajar"))
         self.assertEqual((codigo, errores), (0, ""))
-        self.assertEqual(salida, "brillo (direccion: bajar): hecho\n")
+        self.assertEqual(salida, "Brillo al 45 %  [brillo (direccion: bajar): hecho]\n")
         self.assertEqual(self.corridos, [["brightnessctl", "--quiet", "--min-value=13", "set", "10%-"]])
 
     def test_minimo_de_brillo_segun_la_pantalla(self):
@@ -203,6 +209,98 @@ class Ordenes(Base):
             (self.raiz / "backlight/panel/max_brightness").write_text(maximo)
             self.assertEqual(self.pedir(llamada("brillo", direccion="bajar"))[0], 0)
             self.assertIn(f"--min-value={minimo}", self.corridos[0])
+
+    def ajustar(self, accion, **argumentos):
+        """Pide el nivel y devuelve la frase, sin la parte técnica."""
+        self.corridos.clear()
+        codigo, salida, _ = self.pedir(llamada(accion, **argumentos))
+        return codigo, salida.split("  [")[0]
+
+    def test_brillo_exacto(self):
+        actual = self.raiz / "backlight/panel/brightness"
+        for argumentos, crudo, frase in (
+                ({"porcentaje": 60}, 153, "Brillo al 60 %"),
+                ({"direccion": "bajar", "porcentaje": 45}, 115, "Brillo al 45 %"),
+                ({"porcentaje": 100}, 255, "Brillo al 100 %, el máximo"),
+                ({"porcentaje": 2}, 13, "Brillo al 5 %, el mínimo permitido (pediste 2 %)"),
+                ({"porcentaje": 0}, 13, "Brillo al 5 %, el mínimo permitido (pediste 0 %)"),
+                ({"porcentaje": 5}, 13, "Brillo al 5 %, el mínimo permitido"),
+                ({"porcentaje": 60}, 51, "Brillo al 20 % (pediste 60 %)")):  # la pantalla no obedeció
+            actual.write_text(str(crudo))
+            self.assertEqual(self.ajustar("brillo", **argumentos), (0, frase))
+            self.assertEqual(self.corridos, [
+                ["brightnessctl", "--quiet", "--min-value=13", "set", f"{argumentos['porcentaje']}%"]])
+
+    def test_volumen_exacto(self):
+        for argumentos, sonido, frase in (
+                ({"porcentaje": 30}, "Volume: 0.30\n", "Volumen al 30 %"),
+                ({"direccion": "subir", "porcentaje": 100}, "Volume: 1.00\n", "Volumen al 100 %, el máximo"),
+                ({"porcentaje": 0}, "Volume: 0.00\n", "Volumen al 0 %"),
+                ({"porcentaje": 40}, "Volume: 0.40 [MUTED]\n", "Volumen al 40 %, silenciado")):
+            self.sonido = sonido
+            self.assertEqual(self.ajustar("volumen", **argumentos), (0, frase))
+            self.assertEqual(self.corridos, [["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@",
+                                              f"{argumentos['porcentaje']}%"]])
+
+    def test_sin_porcentaje_sigue_de_a_pasos_y_dice_donde_quedo(self):
+        self.assertEqual(self.ajustar("brillo", direccion="subir"), (0, "Brillo al 45 %"))
+        self.assertEqual(self.corridos, [["brightnessctl", "--quiet", "set", "+10%"]])
+        self.sonido = "Volume: 0.80 [MUTED]\n"
+        self.assertEqual(self.ajustar("volumen", direccion="silenciar"), (0, "Volumen al 80 %, silenciado"))
+
+    def test_porcentaje_fuera_de_rango_no_corre(self):
+        for accion in ("brillo", "volumen"):
+            for porcentaje in (-1, 101, 150, True, "60", 45.5):
+                codigo, frase = self.ajustar(accion, porcentaje=porcentaje)
+                self.assertEqual((codigo, frase), (1, (
+                    f"{accion.capitalize()}: no lo hice, porcentaje tiene que ser un número entre 0 y 100")))
+                self.assertEqual(self.corridos, [])
+
+    def test_sin_direccion_ni_porcentaje_se_rechaza(self):
+        self.assertEqual(self.ajustar("brillo"), (1, "Brillo: no lo hice, falta direccion o porcentaje"))
+        self.assertEqual(self.corridos, [])
+
+    def test_si_no_se_puede_comprobar_el_nivel_lo_dice(self):
+        (self.raiz / "backlight/panel/brightness").unlink()
+        self.assertEqual(self.ajustar("brillo", porcentaje=60),
+                         (0, "Brillo: lo pedí, pero no pude comprobar cómo quedó"))
+        self.sonido = "cualquier cosa"
+        self.assertEqual(self.ajustar("volumen", porcentaje=60),
+                         (0, "Volumen: lo pedí, pero no pude comprobar cómo quedó"))
+
+    def test_frases_para_personas(self):
+        (self.casa / "Documentos").mkdir()
+        (self.casa / "Documentos/factura mayo.pdf").touch()
+        for pedido, frase in (
+                (llamada("abrir_app", nombre="firefox"), "Abrí Firefox"),
+                (llamada("abrir_web", url="https://www.youtube.com/"), "Abrí youtube.com"),
+                (llamada("abrir_web", url="https://www.youtube.com", navegador="firefox"),
+                 "Abrí youtube.com en Firefox"),
+                (llamada("abrir_archivo", nombre="factura"), "Abrí ~/Documentos/factura mayo.pdf"),
+                (llamada("suspender"), "Suspendí la PC"),
+                (llamada("abrir_app", nombre="nada"), "Abrir app: no lo hice, no encontré la app «nada»"),
+                (llamada("borrar_todo"), "Borrar todo: no lo hice, esa acción no está en la lista")):
+            _, salida, _ = self.pedir(pedido)
+            self.assertEqual(salida.splitlines()[-1].split("  [")[0], frase)
+
+    def test_frase_al_simular_y_al_fallar(self):
+        _, salida, _ = self.pedir(llamada("brillo", porcentaje=45), simular=True)
+        self.assertEqual(salida, "Brillo (porcentaje: 45): simulado, no hice nada  [brillo (porcentaje: 45): "
+                                 "simulado, correría: brightnessctl --quiet --min-value=13 set 45%]\n")
+        self.fallar["brightnessctl"] = "brightnessctl terminó con código 1"
+        self.assertEqual(self.ajustar("brillo", porcentaje=45),
+                         (1, "Brillo: falló, brightnessctl terminó con código 1"))
+
+    def test_los_eventos_llevan_solo_la_frase(self):
+        self.arrancar()
+        cola = self.servicio.suscribir()
+        self.pedir(llamada("suspender"))
+        eventos = []
+        while not cola.empty():
+            eventos.append(json.loads(cola.get()))
+        self.assertEqual([e["texto"] for e in eventos if e["estado"] == "confirmando"], [
+            *(f"Suspendo en {n} segundos" for n in (5, 4, 3, 2)), "Suspendo en 1 segundo"])
+        self.assertEqual(eventos[-2]["texto"], "Suspendí la PC")
 
     def test_sin_pantalla_regulable_no_baja_el_brillo(self):
         (self.raiz / "backlight/panel/max_brightness").unlink()
@@ -260,7 +358,8 @@ class Ordenes(Base):
     def test_comando_que_falla_se_informa(self):
         self.fallar["wpctl"] = "terminó con error 1"
         codigo, salida, _ = self.pedir(llamada("volumen", direccion="subir"))
-        self.assertEqual((codigo, salida), (1, "volumen (direccion: subir): falló, terminó con error 1\n"))
+        self.assertEqual((codigo, salida), (1, (
+            "Volumen: falló, terminó con error 1  [volumen (direccion: subir): falló, terminó con error 1]\n")))
 
     def test_suspender_rechazado_por_el_sistema_no_figura_como_hecho(self):
         self.fallar["systemctl"] = "systemctl terminó con código 1: Operation inhibited"
@@ -297,7 +396,8 @@ class Ordenes(Base):
             "brillo", "volumen", "abrir_app", "abrir_web", "abrir_archivo", "suspender"})
         parametros = funciones["brillo"]["parameters"]
         self.assertEqual(parametros["properties"]["direccion"]["enum"], ["subir", "bajar"])
-        self.assertEqual(parametros["required"], ["direccion"])
+        self.assertEqual(parametros["properties"]["porcentaje"]["type"], "INTEGER")
+        self.assertNotIn("required", parametros)
         self.assertEqual(funciones["abrir_web"]["parameters"]["required"], ["url"])
         self.assertNotIn("parameters", funciones["suspender"])
 
@@ -857,7 +957,7 @@ class Voz(Base):
 
     def test_aviso_con_lo_oido_y_el_resultado(self):
         self.decir(escuchado("Bajá\nel brillo"), llamada("brillo", direccion="bajar"))
-        self.assertEqual(self.avisos, [("«Bajá el brillo»", "brillo (direccion: bajar): hecho")])
+        self.assertEqual(self.avisos, [("«Bajá el brillo»", "Brillo al 45 %")])
 
     def test_suspender_por_voz_avisa_como_cancelar(self):
         self.decir(escuchado("suspendete"), llamada("suspender"))
@@ -1089,7 +1189,7 @@ class EstadoYEventos(Base):
         segundo[1].close()
         segundo[0].close()
         self.decir(*orden)
-        self.assertEqual(self.avisos, [("«bajá el brillo»", "brillo (direccion: bajar): hecho")])
+        self.assertEqual(self.avisos, [("«bajá el brillo»", "Brillo al 45 %")])
 
     def test_robot_que_se_fue_sin_eventos_de_por_medio_no_tapa_el_aviso(self):
         self.arrancar()
@@ -1106,8 +1206,8 @@ class EstadoYEventos(Base):
         conexion.sendall(b'{"visible": false}\n')
         self.decir(*orden)
         self.assertEqual(self.avisos, [
-            ("«suspendete»", "suspender: en 5 segundos. Para cancelar: rh-asistente cancelar"),
-            ("«suspendete»", "suspender: hecho")])
+            ("«suspendete»", "Suspendo en 5 segundos. Para cancelar: rh-asistente cancelar"),
+            ("«suspendete»", "Suspendí la PC")])
         self.avisos.clear()
         conexion.sendall(b'{"visible": true}\n')
         self.decir(*orden)
@@ -1146,8 +1246,8 @@ class EstadoYEventos(Base):
         conexion, _ = self.conectar_robot()
         self.decir(escuchado("suspendete"), llamada("suspender"))
         self.assertEqual(self.avisos, [
-            ("«suspendete»", "suspender: en 3 segundos. Para cancelar: rh-asistente cancelar"),
-            ("«suspendete»", "suspender: hecho")])
+            ("«suspendete»", "Suspendo en 3 segundos. Para cancelar: rh-asistente cancelar"),
+            ("«suspendete»", "Suspendí la PC")])
 
     def test_mirar_los_eventos_en_la_terminal_no_apaga_los_avisos(self):
         self.arrancar()
@@ -1240,6 +1340,33 @@ class ListaDeAcciones(unittest.TestCase):
             with self.assertRaisesRegex(rh.Rechazo, "no se permite", msg=caso):
                 preparar(*caso)
         self.assertEqual(preparar(["env", "{q}"], libre, "resumen de su casa"), ["env", "resumen de su casa"])
+
+    def test_frases_mal_escritas_no_cargan(self):
+        opcional = '\n[x.argumentos.a]\ntipo = "url"\nopcional = true\ndescripcion = "a"\n'
+        for extra in ('frase = 5', 'frase = "Abrí {no}"', 'frase = "Abrí {a}"' + opcional,
+                      'frase_cuenta = "En {segundos}"', opcional + '[x.frase_con]\nb = "x"',
+                      '[x.argumentos.cuenta]\ntipo = "url"\ndescripcion = "a"',
+                      '[x.argumentos.volumen_actual]\ntipo = "url"\ndescripcion = "a"'):
+            with self.assertRaises(rh.ErrorConfig, msg=extra):
+                self.accion(["ls"], extra=extra)
+        self.accion(["ls"], extra='frase = "Listé, brillo {brillo_actual}"\nfrase_cuenta = "En {cuenta}"'
+                    + opcional + '[x.frase_con]\na = "Abrí {a}"')
+
+    def test_accion_sin_frase_tiene_una_por_defecto(self):
+        accion = self.accion(["ls"], nivel="confirmar")["x"]
+        self.assertEqual(rh.frase({"accion": "cerrar_todo", "argumentos": {}, "estado": "hecho", "detalle": ""}),
+                         "Cerrar todo: hecho")
+        self.assertEqual(accion.anuncio(5), "X en 5 segundos")
+        self.assertEqual(accion.anuncio(1), "X en 1 segundo")
+
+    def test_argumento_del_comando_segun_solo_puede_faltar_si_hay_otro_comando(self):
+        argumentos = ('[x]\ndescripcion = "x"\nnivel = "directo"\n[x.argumentos.d]\ntipo = "opcion"\n'
+                      'opciones = ["a"]\nopcional = true\ndescripcion = "d"\n'
+                      '[x.comando_segun.d]\na = ["ls"]\n')
+        with self.assertRaisesRegex(rh.ErrorConfig, "obligatorio"):
+            self.cargar(argumentos)
+        self.cargar(argumentos + '[x.argumentos.n]\ntipo = "entero"\nminimo = 0\nmaximo = 9\nopcional = true\n'
+                    'descripcion = "n"\n[x.comando_con]\nn = ["ls", "{n}"]')
 
     def test_se_niega_a_cargar_listas_mal_escritas(self):
         malos = {

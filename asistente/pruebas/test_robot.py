@@ -111,30 +111,87 @@ class Estados(unittest.TestCase):
         self.vista.tic(self.ahora + 2 * robot.SEGUNDOS_RESULTADO, False)
         self.assertFalse(self.vista.abierto)
 
-    def test_lo_que_abrio_el_usuario_no_se_cierra_solo(self):
+    def test_lo_que_abrio_el_usuario_tambien_se_va_despues_de_la_orden(self):
         self.vista.alternar()
+        self.vista.tic(self.ahora + 1000, False)
+        self.assertTrue(self.vista.en_pantalla)  # sin ninguna orden queda hasta que lo cierre
+        self.llegan(("escuchando", {}), ("reposo", {}))
+        self.assertTrue(self.vista.abierto)      # un toque corto no se lo cierra
         self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
-        self.vista.tic(self.ahora + 100, False)
-        self.assertTrue(self.vista.abierto)
-        self.assertEqual(self.vista.lineas, ["x"])
-        self.assertIsNone(self.vista.vence)
+        self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, False)
+        self.assertFalse(self.vista.en_pantalla)
 
-    def test_pedido_escrito_desde_un_panel_que_se_abrio_solo_lo_deja_abierto(self):
+    def test_en_reposo_no_esta_en_pantalla(self):
+        self.assertFalse(self.vista.en_pantalla)
+        self.llegan(("reposo", {}))
+        self.assertFalse(self.vista.en_pantalla)
+
+    def test_aparece_con_cualquier_orden_y_se_va_al_terminar(self):
+        self.assertEqual(robot.SEGUNDOS_RESULTADO, 4)
+        for eventos in (
+                [("escuchando", {}), ("pensando", {"id": 1, "texto": ""})],
+                [("pensando", {"id": 1, "texto": "desde la terminal"}), ("entendido", {"id": 1, "texto": "x"})],
+                [("ejecutando", {"id": 1, "accion": "x"})],
+                [("confirmando", {"id": 1, "accion": "x", "segundos": 5})]):
+            for evento in eventos:
+                self.llegan(evento)
+                self.assertTrue(self.vista.en_pantalla, evento)
+            self.llegan(("listo", {"id": 1, "texto": "x"}), ("reposo", {}))
+            self.vista.tic(self.ahora + 3.9, False)
+            self.assertTrue(self.vista.en_pantalla)
+            self.vista.tic(self.ahora + 4, False)
+            self.assertFalse(self.vista.en_pantalla, eventos)
+
+    def test_toque_corto_desaparece_enseguida(self):
+        self.llegan(("escuchando", {}), ("reposo", {}))
+        self.assertFalse(self.vista.en_pantalla)
+
+    def test_alternar_y_escape_esconden_todo(self):
+        self.vista.alternar_con_teclado(enfocado=False)
+        self.assertTrue(self.vista.en_pantalla)
+        self.vista.alternar_con_teclado(enfocado=True)
+        self.assertFalse(self.vista.en_pantalla)
+        self.vista.alternar_con_teclado(enfocado=False)
+        self.vista.escape()
+        self.assertFalse(self.vista.en_pantalla)
+
+    def test_cerrar_el_panel_con_una_orden_en_curso_deja_el_robot(self):
+        self.llegan(("escuchando", {}), ("pensando", {"id": 1, "texto": ""}))
+        self.vista.cerrar()
+        self.assertEqual((self.vista.abierto, self.vista.en_pantalla), (False, True))
+
+    def test_siempre_visible(self):
+        self.vista = robot.Vista(siempre=True)
+        self.assertTrue(self.vista.en_pantalla)
+        self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
+        self.vista.tic(self.ahora + 4, False)
+        self.assertEqual((self.vista.en_pantalla, self.vista.abierto, self.vista.cara), (True, False, "reposo"))
+        self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora)
+        self.assertTrue(self.vista.en_pantalla)
+
+    def test_pedido_escrito_con_el_cursor_puesto_no_se_cierra(self):
         self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
         self.vista.enviar("otra cosa")
         self.assertEqual((self.vista.cara, self.vista.pedido, self.vista.lineas), ("piensa", "otra cosa", []))
         self.llegan(("listo", {"id": 2, "texto": "y"}))
-        self.vista.tic(self.ahora + 100, False)
+        self.vista.tic(self.ahora + 100, True)
         self.assertTrue(self.vista.abierto)
 
-    def test_el_error_queda_hasta_cerrarlo(self):
-        self.llegan(("escuchando", {}), ("pensando", {"id": 1, "texto": ""}),
-                    ("error", {"id": 1, "texto": "No hay conexión con Gemini."}), ("reposo", {}))
-        self.vista.tic(self.ahora + 1000, False)
+    def test_el_error_queda_hasta_cerrarlo_o_12_segundos(self):
+        fallo = (("escuchando", {}), ("pensando", {"id": 1, "texto": ""}),
+                 ("error", {"id": 1, "texto": "No hay conexión con Gemini."}), ("reposo", {}))
+        self.llegan(*fallo)
+        self.vista.tic(self.ahora + 11.9, False)
         self.assertTrue(self.vista.abierto)
         self.assertEqual((self.vista.cara, self.vista.lineas), ("falla", ["No hay conexión con Gemini."]))
         self.vista.cerrar()
-        self.assertEqual((self.vista.cara, self.vista.abierto, self.vista.lineas), ("reposo", False, []))
+        self.assertEqual((self.vista.cara, self.vista.en_pantalla, self.vista.lineas), ("reposo", False, []))
+        self.llegan(*fallo)
+        self.vista.tic(self.ahora + 12, True)   # en uso: vuelve a contar los 12
+        self.vista.tic(self.ahora + 23.9, False)
+        self.assertTrue(self.vista.en_pantalla)
+        self.vista.tic(self.ahora + 24, False)
+        self.assertFalse(self.vista.en_pantalla)
 
     def test_microfono_que_falla_abre_el_panel(self):
         self.llegan(("error", {"texto": "No se pudo grabar."}), ("reposo", {}))
@@ -205,34 +262,43 @@ class Estados(unittest.TestCase):
         self.assertTrue(self.vista.alternar_con_teclado(enfocado=True))
         self.assertTrue(self.vista.abierto)  # con la cuenta en marcha no la esconde
 
-    def test_enfocar_un_panel_que_se_abrio_solo_lo_deja_abierto(self):
-        self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
-        self.vista.alternar_con_teclado(enfocado=False)
-        self.vista.tic(self.ahora + 100, False)
-        self.assertTrue(self.vista.abierto)
+
 
     def test_sin_servicio(self):
-        self.vista.sin_servicio(robot.SIN_SERVICIO)
+        self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora)
+        self.assertFalse(self.vista.en_pantalla)  # en reposo no molesta
+        self.vista.alternar()
         self.assertEqual(self.ver(), ("falla", "Sin conexión", "Sin conexión"))
         self.assertEqual(self.vista.lineas, ["El asistente no está en marcha. Sigo intentando."])
-        self.assertFalse(self.vista.abierto)
-        self.vista.alternar()
         self.vista.cerrar()
-        self.assertEqual(self.vista.cara, "falla")  # cerrar no lo arregla
+        self.assertEqual((self.vista.cara, self.vista.en_pantalla), ("falla", False))
         self.llegan(("reposo", {}))
         self.assertEqual(self.vista.cara, "reposo")
 
     def test_se_corta_en_medio_de_la_cuenta(self):
         self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 5}))
-        self.vista.sin_servicio(robot.SIN_SERVICIO)
+        self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora)
         self.assertIsNone(self.vista.segundos)
-        self.assertEqual(self.vista.escape(), "cerrar")
+        self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora + 10)  # sigue intentando: no alarga el aviso
+        self.vista.tic(self.ahora + 11.9, False)
+        self.assertTrue(self.vista.en_pantalla)
+        self.vista.tic(self.ahora + 12, False)
+        self.assertEqual((self.vista.en_pantalla, self.vista.cara), (False, "falla"))
+        self.vista.sin_servicio(robot.SIN_SERVICIO, self.ahora + 13)
+        self.assertFalse(self.vista.en_pantalla)
+
+    def test_la_cuenta_usa_la_frase_del_servicio(self):
+        self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 5, "texto": "Suspendo en 5 segundos"}))
+        self.assertEqual(self.ver(), ("pregunta", "Suspendo en 5 segundos", "En 5 segundos"))
+        self.assertEqual(self.vista.pedido, "")
 
     def test_pedido_que_el_servicio_no_toma(self):
         self.vista.alternar()
         self.vista.enviar("x")
-        self.vista.fallo_al_pedir("El pedido tiene que ser un texto.")
+        self.vista.fallo_al_pedir("El pedido tiene que ser un texto.", self.ahora)
         self.assertEqual((self.vista.cara, self.vista.lineas), ("falla", ["El pedido tiene que ser un texto."]))
+        self.vista.tic(self.ahora + 12, False)
+        self.assertFalse(self.vista.en_pantalla)
 
     def test_nota_de_cancelar_se_ve_hasta_la_proxima_orden(self):
         self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 1}),
@@ -245,9 +311,14 @@ class Estados(unittest.TestCase):
 
     def test_demo_cubre_todos_los_estados(self):
         for nombre in robot.DEMOS:
-            vista = robot.vista_de_demo(nombre)
+            vista = robot.vista_de_demo(nombre, self.ahora)
             self.assertTrue(vista.corto and vista.estado, nombre)
-            self.assertEqual(vista.abierto, nombre != "reposo", nombre)
+            self.assertEqual((vista.abierto, vista.en_pantalla), (nombre != "reposo",) * 2, nombre)
+            self.assertFalse(any("(" in linea for linea in vista.lineas), nombre)
+        vista = robot.vista_de_demo("listo", self.ahora)
+        vista.tic(self.ahora + 4, False)
+        self.assertFalse(vista.en_pantalla)
+
 
 
 ARTE = robot.ARTE
@@ -485,7 +556,7 @@ class Ayuda(unittest.TestCase):
         salida = io.StringIO()
         with contextlib.redirect_stdout(salida), self.assertRaises(SystemExit):
             robot.main(["--help"])
-        for opcion in ("--alternar", "--demo", "--simular"):
+        for opcion in ("--alternar", "--demo", "--simular", "--siempre-visible"):
             self.assertTrue(re.search(opcion, salida.getvalue()))
 
 

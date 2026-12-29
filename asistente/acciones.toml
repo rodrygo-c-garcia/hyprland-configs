@@ -8,9 +8,15 @@
 #                 no hay |, >, && ni $VARIABLE. {nombre} se reemplaza por ese argumento
 #                 Para abrir un programa usar gio launch, como en abrir_app
 #   comando_segun en lugar de comando: uno distinto por cada opción de un argumento
-#   comando_con   el que se usa si llega ese argumento opcional
+#   comando_con   el que se usa si llega ese argumento opcional. Gana sobre los otros dos
+#   frase         lo que se muestra al terminar bien. {nombre} es ese argumento, dicho corto.
+#                 Sin frase se muestra el nombre de la acción
+#   frase_con     en lugar de frase, si llega ese argumento opcional
+#   frase_cuenta  lo que se muestra durante la cuenta regresiva; {cuenta} es "5 segundos"
 #
 # {minimo_brillo} lo completa el servicio: es el 5% del brillo máximo de la pantalla.
+# {brillo_actual} y {volumen_actual} van solo en frase y frase_con: es el nivel que quedó, leído
+# del sistema después de ejecutar. Si no es el del argumento "porcentaje", la frase lo dice.
 #
 # Tipos de argumento:
 #   opcion     uno de la lista "opciones"
@@ -32,23 +38,43 @@
 # Tampoco se sabe qué hace por dentro un programa o un script: revisarlo antes de agregarlo.
 
 [brillo]
-descripcion = "Sube o baja el brillo de la pantalla."
+descripcion = "Cambia el brillo de la pantalla: a un nivel exacto si la orden dice un porcentaje, o un paso para arriba o para abajo si no."
 nivel = "directo"
+frase = "Brillo al {brillo_actual}"
 [brillo.argumentos.direccion]
 tipo = "opcion"
 opciones = ["subir", "bajar"]
-descripcion = "Si hay que subir o bajar el brillo."
+opcional = true
+descripcion = "Si hay que subir o bajar el brillo. Es obligatorio si la orden no dice un porcentaje."
+[brillo.argumentos.porcentaje]
+tipo = "entero"
+minimo = 0
+maximo = 100
+opcional = true
+descripcion = "Nivel final, de 0 a 100. Es obligatorio si la orden lo nombra: \"subí el brillo al 60%\" es 60, \"brillo al máximo\" es 100. Omitirlo si no lo nombra."
+[brillo.comando_con]
+porcentaje = ["brightnessctl", "--quiet", "--min-value={minimo_brillo}", "set", "{porcentaje}%"]
 [brillo.comando_segun.direccion]
 subir = ["brightnessctl", "--quiet", "set", "+10%"]
 bajar = ["brightnessctl", "--quiet", "--min-value={minimo_brillo}", "set", "10%-"]
 
 [volumen]
-descripcion = "Sube o baja el volumen del sonido, o lo silencia. Silenciar otra vez devuelve el sonido."
+descripcion = "Cambia el volumen del sonido: a un nivel exacto si la orden dice un porcentaje, o un paso para arriba o para abajo si no. También lo silencia; silenciar otra vez devuelve el sonido."
 nivel = "directo"
+frase = "Volumen al {volumen_actual}"
 [volumen.argumentos.direccion]
 tipo = "opcion"
 opciones = ["subir", "bajar", "silenciar"]
-descripcion = "Qué hacer con el volumen."
+opcional = true
+descripcion = "Qué hacer con el volumen. Es obligatorio si la orden no dice un porcentaje."
+[volumen.argumentos.porcentaje]
+tipo = "entero"
+minimo = 0
+maximo = 100
+opcional = true
+descripcion = "Nivel final, de 0 a 100. Es obligatorio si la orden lo nombra: \"bajá el volumen al 30%\" es 30, \"volumen al máximo\" es 100. Omitirlo si no lo nombra."
+[volumen.comando_con]
+porcentaje = ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", "{porcentaje}%"]
 [volumen.comando_segun.direccion]
 subir = ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]
 bajar = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]
@@ -58,6 +84,7 @@ silenciar = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]
 descripcion = "Abre una aplicación instalada. Para abrir una página web usar abrir_web."
 nivel = "directo"
 comando = ["gio", "launch", "{nombre}"]
+frase = "Abrí {nombre}"
 [abrir_app.argumentos.nombre]
 tipo = "app"
 descripcion = "Nombre de la aplicación, sin artículos. Ejemplo: Firefox."
@@ -66,6 +93,7 @@ descripcion = "Nombre de la aplicación, sin artículos. Ejemplo: Firefox."
 descripcion = "Abre una página web. Si la orden nombra un navegador y una página (\"abrí Firefox y poné YouTube\"), hacer una sola llamada con el navegador en su argumento, sin abrir_app."
 nivel = "directo"
 comando = ["gio", "open", "{url}"]
+frase = "Abrí {url}"
 [abrir_web.argumentos.url]
 tipo = "url"
 descripcion = "Dirección completa, con https://. Ejemplo: https://www.youtube.com"
@@ -75,11 +103,14 @@ opcional = true
 descripcion = "Navegador que nombra la orden, por ejemplo Firefox. Es obligatorio si nombra uno; si no, omitirlo."
 [abrir_web.comando_con]
 navegador = ["gio", "launch", "{navegador}", "{url}"]
+[abrir_web.frase_con]
+navegador = "Abrí {url} en {navegador}"
 
 [abrir_archivo]
 descripcion = "Busca un archivo por nombre en la carpeta personal y lo abre."
 nivel = "directo"
 comando = ["gio", "open", "{nombre}"]
+frase = "Abrí {nombre}"
 [abrir_archivo.argumentos.nombre]
 tipo = "archivo"
 descripcion = "Nombre del archivo o parte del nombre, tal como se dijo. Ejemplo: factura."
@@ -88,3 +119,5 @@ descripcion = "Nombre del archivo o parte del nombre, tal como se dijo. Ejemplo:
 descripcion = "Suspende la computadora (dormir)."
 nivel = "confirmar"
 comando = ["systemctl", "suspend"]
+frase = "Suspendí la PC"
+frase_cuenta = "Suspendo en {cuenta}"

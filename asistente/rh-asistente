@@ -153,14 +153,36 @@ class Accion:
     comando: list | None = None
     comando_segun: dict = field(default_factory=dict)
     comando_con: dict = field(default_factory=dict)
+    frase: str | None = None
+    frase_con: dict = field(default_factory=dict)
+    frase_cuenta: str | None = None
 
     def elegir_comando(self, valores):
         for argumento, comando in self.comando_con.items():
             if argumento in valores:
                 return comando
         for argumento, comandos in self.comando_segun.items():
+            if argumento not in valores:
+                raise Rechazo(f"falta {' o '.join([argumento, *self.comando_con])}")
             return comandos[valores[argumento]]
         return self.comando
+
+    def relato(self, valores, legibles):
+        """Frase para personas de lo que ya se hizo, o None si la lista no trae una."""
+        plantilla = next((f for a, f in self.frase_con.items() if a in legibles), self.frase)
+        if plantilla is None:
+            return None
+        try:
+            return _completar(plantilla, legibles, valores)
+        except Fallo:
+            return f"{titulo(self.nombre)}: lo pedí, pero no pude comprobar cómo quedó"
+
+    def anuncio(self, segundos, legibles=None):
+        """Frase de la cuenta regresiva."""
+        cuenta = f"{segundos} segundo{'' if segundos == 1 else 's'}"
+        if self.frase_cuenta is None:
+            return f"{titulo(self.nombre)} en {cuenta}"
+        return _completar(self.frase_cuenta, {**(legibles or {}), "cuenta": cuenta}, {})
 
     def declaracion(self):
         """La acción como la entiende Gemini."""
@@ -177,9 +199,21 @@ class Accion:
             funcion["parameters"] = {
                 "type": "OBJECT",
                 "properties": propiedades,
-                "required": [n for n, d in self.argumentos.items() if not d.get("opcional")],
             }
+            obligatorios = [n for n, d in self.argumentos.items() if not d.get("opcional")]
+            if obligatorios:
+                funcion["parameters"]["required"] = obligatorios
         return funcion
+
+
+def titulo(accion):
+    """El nombre de la acción, para una persona: abrir_app es «Abrir app»."""
+    return imprimible(accion, 60).replace("_", " ").capitalize()
+
+
+def _completar(plantilla, textos, valores):
+    """Reemplaza los marcadores en una sola pasada; los de LECTURAS miran cómo quedó el sistema."""
+    return MARCADOR.sub(lambda m: textos[m[1]] if m[1] in textos else LECTURAS[m[1]](valores), plantilla)
 
 
 def pide_administrador(texto):
@@ -264,6 +298,14 @@ def _revisar_comando(donde, comando, disponibles):
         raise ErrorConfig(f"{donde}: el programa no puede salir de un argumento")
 
 
+def _revisar_frase(donde, frase, disponibles):
+    if not isinstance(frase, str) or not frase.strip():
+        raise ErrorConfig(f"{donde}: tiene que ser un texto")
+    for nombre in MARCADOR.findall(frase):
+        if nombre not in disponibles:
+            raise ErrorConfig(f"{donde}: el marcador {{{nombre}}} no corresponde a un dato que siempre esté")
+
+
 def _revisar_accion(nombre, datos):
     _tabla(datos, nombre)
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", nombre):
@@ -271,7 +313,8 @@ def _revisar_accion(nombre, datos):
     if nombre == ESCUCHADO:
         raise ErrorConfig(f"{nombre}: ese nombre está reservado")
     _sin_claves_de_mas(
-        datos, {"descripcion", "nivel", "argumentos", "comando", "comando_segun", "comando_con"}, nombre)
+        datos, {"descripcion", "nivel", "argumentos", "comando", "comando_segun", "comando_con",
+                "frase", "frase_con", "frase_cuenta"}, nombre)
     if not isinstance(datos.get("descripcion"), str):
         raise ErrorConfig(f"{nombre}: falta descripcion")
     if datos.get("nivel") not in ("directo", "confirmar"):
@@ -279,7 +322,7 @@ def _revisar_accion(nombre, datos):
 
     argumentos = _tabla(datos.get("argumentos", {}), f"{nombre}.argumentos")
     for argumento, detalle in argumentos.items():
-        if argumento in DEL_SISTEMA:
+        if argumento in DEL_SISTEMA or argumento in LECTURAS or argumento == "cuenta":
             raise ErrorConfig(f"{nombre}.{argumento}: ese nombre está reservado")
         _revisar_argumento(f"{nombre}.{argumento}", detalle)
     siempre = {a for a, d in argumentos.items() if not d.get("opcional")}
@@ -293,17 +336,31 @@ def _revisar_accion(nombre, datos):
     for argumento, comandos in segun.items():
         donde = f"{nombre}.comando_segun.{argumento}"
         _tabla(comandos, donde)
-        if argumento not in siempre or argumentos[argumento]["tipo"] != "opcion":
-            raise ErrorConfig(f"{donde}: tiene que ser un argumento obligatorio de tipo opcion")
+        # Puede faltar si hay otro comando para ese caso; sin ninguno de los dos, se rechaza el pedido.
+        if (argumento not in argumentos or argumentos[argumento]["tipo"] != "opcion"
+                or (argumento not in siempre and not con)):
+            raise ErrorConfig(f"{donde}: tiene que ser un argumento de tipo opcion, "
+                              "y obligatorio si no hay comando_con")
         if set(comandos) != set(argumentos[argumento]["opciones"]):
             raise ErrorConfig(f"{donde}: tiene que haber un comando por cada opción")
         for opcion, comando in comandos.items():
-            _revisar_comando(f"{donde}.{opcion}", comando, siempre)
+            _revisar_comando(f"{donde}.{opcion}", comando, siempre | {argumento})
     for argumento, comando in con.items():
         if argumento not in argumentos or argumento in siempre:
             raise ErrorConfig(f"{nombre}.comando_con.{argumento}: tiene que ser un argumento opcional")
         _revisar_comando(f"{nombre}.comando_con.{argumento}", comando, siempre | {argumento})
-    return Accion(nombre, datos["descripcion"], datos["nivel"], argumentos, datos.get("comando"), segun, con)
+
+    frases = _tabla(datos.get("frase_con", {}), f"{nombre}.frase_con")
+    if "frase" in datos:
+        _revisar_frase(f"{nombre}.frase", datos["frase"], siempre | set(LECTURAS))
+    if "frase_cuenta" in datos:
+        _revisar_frase(f"{nombre}.frase_cuenta", datos["frase_cuenta"], siempre | {"cuenta"})
+    for argumento, frase_con in frases.items():
+        if argumento not in argumentos or argumento in siempre:
+            raise ErrorConfig(f"{nombre}.frase_con.{argumento}: tiene que ser un argumento opcional")
+        _revisar_frase(f"{nombre}.frase_con.{argumento}", frase_con, siempre | {argumento} | set(LECTURAS))
+    return Accion(nombre, datos["descripcion"], datos["nivel"], argumentos, datos.get("comando"), segun, con,
+                  datos.get("frase"), frases, datos.get("frase_cuenta"))
 
 
 def cargar_acciones(ruta):
@@ -499,21 +556,69 @@ def _recorrer(nombre, casa, limite, maximo, exactos, parecidos):
     return False
 
 
-def minimo_brillo():
-    """5% del brillo máximo, en las unidades de la pantalla: brightnessctl no acepta
-    un porcentaje en --min-value (lee "5%" como 5)."""
+def _leer_pantalla(*archivos):
+    """Números de la pantalla con brillo regulable, o None si no hay o no se pueden leer."""
     with contextlib.suppress(OSError, ValueError):
         # La misma que elige brightnessctl: la primera que devuelve el sistema.
         with os.scandir(CARPETA_BRILLO) as pantallas:
             pantalla = next(pantallas, None)
         if pantalla:
-            maximo = int(Path(pantalla.path, "max_brightness").read_text())
-            return str(max(1, -(-maximo * 5 // 100)))
-    raise Rechazo("no encontré una pantalla con brillo regulable")
+            return [int(Path(pantalla.path, archivo).read_text()) for archivo in archivos]
+    return None
+
+
+def _piso(maximo):
+    return max(1, -(-maximo * 5 // 100))
+
+
+def minimo_brillo():
+    """5% del brillo máximo, en las unidades de la pantalla: brightnessctl no acepta
+    un porcentaje en --min-value (lee "5%" como 5)."""
+    leido = _leer_pantalla("max_brightness")
+    if not leido:
+        raise Rechazo("no encontré una pantalla con brillo regulable")
+    return str(_piso(leido[0]))
+
+
+def _nivel(porcentaje, nota, valores):
+    """El nivel real. Si no es el que se pidió, lo dice."""
+    pedido = valores.get("porcentaje")
+    distinto = pedido is not None and abs(int(pedido) - porcentaje) > 1  # uno es redondeo
+    return f"{porcentaje} %{nota}" + (f" (pediste {pedido} %)" if distinto else "")
+
+
+def brillo_actual(valores):
+    leido = _leer_pantalla("brightness", "max_brightness")
+    if not leido or leido[1] <= 0:
+        raise Fallo("no se pudo leer el brillo")
+    brillo, maximo = leido
+    nota = (", el mínimo permitido" if brillo <= _piso(maximo)
+            else ", el máximo" if brillo >= maximo else "")
+    return _nivel(round(100 * brillo / maximo), nota, valores)
+
+
+def leer_volumen():
+    """Lo que dice wpctl, por ejemplo "Volume: 0.45 [MUTED]"."""
+    try:
+        return subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=2).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def volumen_actual(valores):
+    leido = re.match(r"Volume: (\d+\.\d+)( \[MUTED\])?", leer_volumen())
+    if not leido:
+        raise Fallo("no se pudo leer el volumen")
+    porcentaje = round(100 * float(leido[1]))
+    nota = ", silenciado" if leido[2] else ", el máximo" if porcentaje == 100 else ""
+    return _nivel(porcentaje, nota, valores)
 
 
 # Marcadores que resuelve el servicio y no vienen de Gemini.
 DEL_SISTEMA = {"minimo_brillo": minimo_brillo}
+# Los de las frases: miran cómo quedó el sistema después de ejecutar.
+LECTURAS = {"brillo_actual": brillo_actual, "volumen_actual": volumen_actual}
 
 
 # --- Guardia -----------------------------------------------------------------
@@ -527,6 +632,7 @@ class Guardia:
         self.casa = casa
 
     def preparar(self, nombre, argumentos):
+        """Devuelve (acción, comando, valores revisados, los mismos valores para mostrar)."""
         accion = self.acciones.get(nombre)
         if accion is None:
             raise Rechazo("esa acción no está en la lista")
@@ -551,7 +657,19 @@ class Guardia:
             prohibido = programa_prohibido(parte, frase=parte not in archivos)
             if prohibido:
                 raise Rechazo(f"no se permite correr {prohibido}")
-        return accion, argv
+        legibles = {a: self._legible(accion.argumentos[a]["tipo"], v) for a, v in valores.items()}
+        return accion, argv, valores, legibles
+
+    def _legible(self, tipo, valor):
+        """Lo que de verdad se va a usar, dicho corto: el nombre de la app hallada, no el que se pidió."""
+        if tipo in ("app", "navegador"):
+            valor = leer_desktop(Path(valor)).get("Name", valor)
+        elif tipo == "archivo":
+            valor = f"~/{os.path.relpath(valor, self.casa)}"
+        elif tipo == "url":
+            partes = urlsplit(valor)
+            valor = partes.hostname.removeprefix("www.") + partes.path.rstrip("/")
+        return imprimible(valor, 80)
 
     def _revisar(self, argumento, datos, valor):
         tipo = datos["tipo"]
@@ -925,6 +1043,21 @@ def linea(resultado):
     return texto
 
 
+def frase(resultado):
+    """Lo mismo que linea(), para una persona. Es la que se usa si la acción no trae una propia."""
+    nombre, estado = titulo(resultado["accion"]), resultado["estado"]
+    detalle = imprimible(resultado["detalle"], 2000)
+    if estado == "simulado":
+        argumentos = linea({**resultado, "detalle": ""}).removeprefix(imprimible(resultado["accion"], 60))
+        return f"{nombre}{argumentos}, no hice nada"
+    if estado in ("elegir", "incompleta"):
+        aviso = ("hay varios, repetí la orden con uno" if estado == "elegir" else
+                 "la búsqueda no terminó y no abrí nada. Si es este, repetí la orden con la ruta")
+        return f"{nombre}: {aviso}: {detalle}"
+    dicho = {"rechazado": "no lo hice", "fallo": "falló"}.get(estado, ESTADOS_ACCION[estado])
+    return f"{nombre}: {dicho}" + (f", {detalle}" if detalle else "")
+
+
 class Orden:
     """Una orden en curso, que se puede cancelar entre acción y acción."""
 
@@ -1265,7 +1398,7 @@ class Servicio:
     def _procesar(self, orden, partes, texto, simular, avisar):
         inicio = time.monotonic()
         hablada, oido = texto is None, {}
-        resultados = []
+        resultados, frases = [], []
         try:
             if orden.cancelada.is_set():
                 respuesta = self._respuesta("Orden cancelada.")
@@ -1277,7 +1410,7 @@ class Servicio:
                     oido = {"oido": transcripcion}
                     self._emitir("entendido", id=orden.id, texto=transcripcion)
                     avisar({"tipo": "oido", "texto": transcripcion})
-                respuesta = self._atender(orden, llamadas, simular, avisar, resultados)
+                respuesta = self._atender(orden, llamadas, simular, avisar, resultados, frases)
         except ErrorAsistente as error:
             respuesta = self._respuesta(str(error), error=True)
         except Exception as error:
@@ -1300,14 +1433,15 @@ class Servicio:
         self._descansar(orden.id)
         return respuesta
 
-    def _atender(self, orden, llamadas, simular, avisar, resultados):
+    def _atender(self, orden, llamadas, simular, avisar, resultados, frases):
         if not llamadas:
             return self._respuesta("No entendí qué hacer. No hice nada.")
         if len(llamadas) > MAX_LLAMADAS:
             return self._respuesta(f"Son demasiadas acciones juntas (máximo {MAX_LLAMADAS}). No hice nada.")
         for nombre, argumentos in llamadas:
+            propia = None
             try:
-                estado, detalle = self._una_accion(orden, nombre, argumentos, simular, avisar)
+                estado, detalle, propia = self._una_accion(orden, nombre, argumentos, simular, avisar)
             except Rechazo as error:
                 estado, detalle = "rechazado", str(error)
             except Varias as error:
@@ -1318,35 +1452,41 @@ class Servicio:
                 estado, detalle = "fallo", str(error)
             resultados.append(
                 {"accion": nombre, "argumentos": argumentos, "estado": estado, "detalle": detalle})
-        return self._respuesta("\n".join(map(linea, resultados)),
-                               ok=all(r["estado"] in ("hecho", "simulado") for r in resultados))
+            frases.append(propia or frase(resultados[-1]))
+        respuesta = self._respuesta("\n".join(frases),
+                                    ok=all(r["estado"] in ("hecho", "simulado") for r in resultados))
+        # Para la terminal: cada frase con su detalle técnico.
+        respuesta["detallado"] = "\n".join(f"{f}  [{linea(r)}]" for f, r in zip(frases, resultados))
+        return respuesta
 
     def _una_accion(self, orden, nombre, argumentos, simular, avisar):
+        """Devuelve (estado, detalle, frase propia de la acción o None)."""
         if orden.cancelada.is_set():
-            return "cancelado", ""
-        accion, argv = self._guardia.preparar(nombre, argumentos)
+            return "cancelado", "", None
+        accion, argv, valores, legibles = self._guardia.preparar(nombre, argumentos)
         if simular:
-            return "simulado", f"correría: {shlex.join(argv)}"
+            return "simulado", f"correría: {shlex.join(argv)}", None
         if accion.nivel == "confirmar":
             def aviso(segundos):
-                return (f"{nombre}: en {segundos} segundo{'' if segundos == 1 else 's'}. "
-                        "Para cancelar: rh-asistente cancelar")
+                return f"{accion.anuncio(segundos, legibles)}. Para cancelar: rh-asistente cancelar"
             avisar({"tipo": "aviso", "texto": aviso(CUENTA_REGRESIVA)})
             falta_notificar = orden.notificar is not None
             for restan in range(CUENTA_REGRESIVA, 0, -1):
                 # En cada segundo: al robot lo pueden tapar en medio de la cuenta.
                 if falta_notificar and orden.notificar(aviso(restan)):
                     falta_notificar = False
-                self._emitir("confirmando", id=orden.id, accion=nombre, segundos=restan)
+                self._emitir("confirmando", id=orden.id, accion=nombre, segundos=restan,
+                             texto=accion.anuncio(restan, legibles))
                 if self._esperar(orden.cancelada, 1):
-                    return "cancelado", ""
+                    return "cancelado", "", None
         if not orden.empezar():
-            return "cancelado", ""
+            return "cancelado", "", None
         try:
             self._emitir("ejecutando", id=orden.id, accion=nombre)
-            return "hecho", self._ejecutor(argv) or ""
+            detalle = self._ejecutor(argv) or ""
         finally:
             orden.terminar()
+        return "hecho", detalle, accion.relato(valores, legibles)
 
     def cancelar(self, ident=None):
         """Cancela una orden, o todas las que haya si no se dice cuál."""
@@ -1526,7 +1666,8 @@ def pedir_al_servicio(ruta, pedido):
             elif respuesta["tipo"] == "aviso":
                 print(respuesta["texto"], flush=True)
             else:
-                print(respuesta["texto"], file=sys.stderr if respuesta["error"] else sys.stdout)
+                print(respuesta.get("detallado") or respuesta["texto"],
+                      file=sys.stderr if respuesta["error"] else sys.stdout)
                 return 0 if respuesta["ok"] else 1
     except KeyboardInterrupt:
         if ident is not None:  # Ctrl+C también cancela la orden

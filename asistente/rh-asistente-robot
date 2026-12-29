@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Robot en pantalla del asistente: muestra qué está haciendo y deja escribirle.
 
-  rh-asistente-robot                  lo deja en pantalla (lo corre systemd)
+  rh-asistente-robot                  lo deja en marcha (lo corre systemd); aparece cuando hace falta
   rh-asistente-robot --alternar       abre o cierra el panel del que está en marcha (lo corre el atajo)
   rh-asistente-robot --simular        igual que el primero, pero sus pedidos no ejecutan nada
+  rh-asistente-robot --siempre-visible  no se esconde en reposo
   rh-asistente-robot --demo ESTADO    muestra un estado de ejemplo, sin el servicio
 
 Es un cliente de rh-asistente: no decide ni ejecuta nada. Ver la guía en DOCUMENTACION.md.
@@ -20,7 +21,8 @@ import threading
 import time
 from pathlib import Path
 
-SEGUNDOS_RESULTADO = 6   # lo que queda a la vista un resultado antes de cerrarse solo
+SEGUNDOS_RESULTADO = 4   # lo que queda en pantalla un resultado antes de irse solo
+SEGUNDOS_ERROR = 12
 MAX_TEXTO = 2000         # el mismo límite que pone el servicio
 SIN_SERVICIO = "El asistente no está en marcha. Sigo intentando."
 OTRA_VERSION = "El asistente instalado es de otra versión. Correr asistente/instalar.sh."
@@ -35,10 +37,10 @@ def humano(accion):
 class Vista:
     """Convierte los eventos del servicio en lo que se ve. No sabe nada de GTK."""
 
-    def __init__(self):
+    def __init__(self, siempre=False):
+        self._siempre = siempre
         self.abierto = False
-        self.vence = None      # cuándo se borra el resultado
-        self._solo = False     # el panel se abrió solo, así que también se cierra solo
+        self._solo = False     # el panel se abrió solo: un toque corto de la tecla lo cierra
         self._limpiar()
 
     def _limpiar(self):
@@ -46,12 +48,19 @@ class Vista:
         self.pedido = ""
         self.ident = None
         self.segundos = None   # los que faltan para ejecutar; solo durante la cuenta
-        self.vence = None
-        self._accion = ""
+        self.vence = None      # cuándo se borra el resultado
+        self._dura = 0         # los segundos que se le dieron
+        self._accion = self._anuncio = ""
         self._resultado = []
         self._nota = ""
 
     # Lo que se dibuja
+
+    @property
+    def en_pantalla(self):
+        """En reposo no está: taparía los controles de las ventanas."""
+        return (self._siempre or self.abierto or self.vence is not None
+                or self.fase not in ("reposo", "sin_servicio"))
 
     @property
     def cara(self):
@@ -64,7 +73,7 @@ class Vista:
         if self.fase == "reposo" and self.abierto:
             return "¿En qué te ayudo?"
         if self.fase == "confirmando":
-            return f"{humano(self._accion).capitalize()} {self.corto.lower()}"
+            return self._anuncio or f"{humano(self._accion).capitalize()} {self.corto.lower()}"
         if self.fase == "ejecutando":
             return f"Ejecutando: {humano(self._accion)}"
         return "Hubo un problema" if self.fase == "error" else self.corto
@@ -102,6 +111,7 @@ class Vista:
         self._accion = evento.get("accion", "")
         self.vence = None
         texto = str(evento.get("texto") or "")
+        self._anuncio = texto if estado == "confirmando" else ""
         oido = texto if estado == "entendido" else evento.get("oido")
         if oido:
             self.pedido = f"«{oido}»"
@@ -115,17 +125,27 @@ class Vista:
             self._resultado = texto.splitlines()
         else:
             self._resultado = []
-        if self.fase in ("listo", "cancelada"):
-            self.vence = ahora + SEGUNDOS_RESULTADO
+        if self.fase in ("listo", "cancelada", "error"):
+            self._vencer(ahora)
         hablada = estado == "escuchando" or (estado == "pensando" and not texto)
         falla_de_voz = estado == "error" and self.ident is None
         if hablada or falla_de_voz or (estado == "confirmando" and anterior != "confirmando"):
             self._abrir_solo()
 
-    def sin_servicio(self, motivo):
+    def _vencer(self, ahora):
+        self._dura = SEGUNDOS_RESULTADO if self.fase in ("listo", "cancelada") else SEGUNDOS_ERROR
+        self.vence = ahora + self._dura
+
+    def sin_servicio(self, motivo, ahora):
+        """Se cortó o sigue cortado. Solo aparece por eso si había una orden en curso."""
+        en_curso = self.fase not in ("reposo", "sin_servicio", "listo", "cancelada", "error")
+        vence, dura = (self.vence, self._dura) if self.fase == "sin_servicio" else (None, 0)
         self._limpiar()
         self.fase = "sin_servicio"
         self._resultado = [motivo]
+        self.vence, self._dura = vence, dura
+        if en_curso:
+            self._vencer(ahora)
 
     def enviar(self, texto):
         self._limpiar()
@@ -133,9 +153,10 @@ class Vista:
         self.pedido = texto
         self._solo = False
 
-    def fallo_al_pedir(self, motivo):
+    def fallo_al_pedir(self, motivo, ahora):
         self.fase = "error"
         self._resultado = [motivo]
+        self._vencer(ahora)
 
     def anotar(self, nota):
         self._nota = nota
@@ -148,6 +169,7 @@ class Vista:
 
     def cerrar(self):
         self.abierto = self._solo = False
+        self.vence = None
         if self.fase in ("listo", "error", "cancelada"):
             self._limpiar()
 
@@ -175,17 +197,15 @@ class Vista:
         """Borra el resultado que ya se leyó. En uso, la cuenta vuelve a empezar."""
         if self.vence is None or (ahora < self.vence and not en_uso):
             return
-        if self.abierto and not self._solo:
-            self.vence = None  # lo abrió el usuario: lo cierra él
-        elif en_uso:
-            self.vence = ahora + SEGUNDOS_RESULTADO
+        if en_uso:
+            self.vence = ahora + self._dura
         else:
             self.cerrar()
 
 
 PEDIDO_DEMO = {"id": 1, "texto": "Bajá el brillo y abrí Firefox"}
 CUENTA_DEMO = [("pensando", {"id": 1, "texto": "Suspendé la PC"}),
-               ("confirmando", {"id": 1, "accion": "suspender", "segundos": 4})]
+               ("confirmando", {"id": 1, "accion": "suspender", "segundos": 4, "texto": "Suspendo en 4 segundos"})]
 DEMOS = {
     "reposo": [],
     "panel": [],
@@ -195,21 +215,21 @@ DEMOS = {
     "confirmando": CUENTA_DEMO,
     "listo": [("escuchando", {}), ("listo", {
         "id": 1, "oido": "Bajá el brillo y abrí Firefox",
-        "texto": "brillo (direccion: bajar): hecho\nabrir_app (nombre: Firefox): hecho"})],
+        "texto": "Brillo al 45 %\nAbrí Firefox"})],
     "error": [("pensando", PEDIDO_DEMO),
               ("error", {"id": 1, "texto": "No hay conexión con Gemini. Revisar internet. No hice nada."})],
-    "cancelado": [*CUENTA_DEMO, ("error", {"id": 1, "texto": "suspender: cancelado", "cancelada": True})],
+    "cancelado": [*CUENTA_DEMO, ("error", {"id": 1, "texto": "Suspender: cancelado", "cancelada": True})],
     "sin-servicio": [],
 }
 
 
-def vista_de_demo(nombre):
-    vista = Vista()
+def vista_de_demo(nombre, ahora, siempre=False):
+    vista = Vista(siempre)
     for estado, datos in DEMOS[nombre]:
-        vista.evento({"estado": estado, **datos}, 0)
+        vista.evento({"estado": estado, **datos}, ahora)
     if nombre == "sin-servicio":
-        vista.sin_servicio(SIN_SERVICIO)
-    vista.abierto, vista.vence = nombre != "reposo", None
+        vista.sin_servicio(SIN_SERVICIO, ahora)
+    vista.abierto = nombre != "reposo"
     return vista
 
 
@@ -526,16 +546,18 @@ ANCHO_ROBOT, ALTO_ROBOT = 116, 124
 MARGEN_DERECHO, MARGEN_ABAJO = 28, 18
 ANCHO_PANEL, COLA = 560, 12  # COLA es la punta del panel que señala al robot
 
+# Cada ventana lleva la clase de su tono, que define --estado y --orilla: así cambiar de cara
+# no obliga a GTK a leer el estilo de nuevo.
 ESTILO = """
 window.rh-robot, window.rh-panel { background: none; box-shadow: none; }
 .rh-robot *, .rh-panel * { font-family: Inter, "Cantarell", sans-serif; }
 .rh-robot button { all: unset; }
-.rh-robot .corto { font: 600 13px "JetBrainsMono Nerd Font", monospace; color: @estado; background: @fondo;
-  border: 1px solid @orilla; border-radius: 9px; padding: 3px 4px; margin-top: 6px; }
-.rh-robot button:hover .corto { border-color: @estado; }
-.rh-panel .hoja { background: @fondo; border: 2px solid @orilla; border-radius: 14px; padding: 20px 22px; }
-.rh-panel .cola { background: @fondo; border: solid @orilla; border-width: 2px 2px 0 0; transform: rotate(45deg); }
-.rh-panel .estado { font: 600 14px "JetBrainsMono Nerd Font", monospace; color: @estado; }
+.rh-robot .corto { font: 600 13px "JetBrainsMono Nerd Font", monospace; color: var(--estado); background: @fondo;
+  border: 1px solid var(--orilla); border-radius: 9px; padding: 3px 4px; margin-top: 6px; }
+.rh-robot button:hover .corto { border-color: var(--estado); }
+.rh-panel .hoja { background: @fondo; border: 2px solid var(--orilla); border-radius: 14px; padding: 20px 22px; }
+.rh-panel .cola { background: @fondo; border: solid var(--orilla); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.rh-panel .estado { font: 600 14px "JetBrainsMono Nerd Font", monospace; color: var(--estado); }
 .rh-panel .pedido { font-size: 16px; color: @apagado; margin-top: 10px; }
 .rh-panel .linea { font-size: 16px; color: @texto; padding: 7px 0; }
 .rh-panel .linea + .linea { border-top: 1px solid @linea; }
@@ -543,7 +565,7 @@ window.rh-robot, window.rh-panel { background: none; box-shadow: none; }
 .rh-panel scrolledwindow, .rh-panel viewport { background: none; border: none; }
 .rh-panel entry { all: unset; min-height: 44px; padding: 0 14px; margin-top: 16px; border-radius: 9px;
   font-size: 16px; color: @texto; caret-color: @texto; background: @campo; border: 1px solid @borde; }
-.rh-panel.con-teclado entry:focus-within { border-color: @estado; }
+.rh-panel.con-teclado entry:focus-within { border-color: var(--estado); }
 .rh-panel entry placeholder { color: @apagado; }
 .rh-panel entry selection { background: @linea; color: @texto; }
 .rh-panel button { all: unset; min-height: 24px; padding: 8px 16px; margin-top: 12px; border-radius: 9px;
@@ -555,11 +577,12 @@ window.rh-robot, window.rh-panel { background: none; box-shadow: none; }
 TONO = {"piensa": "activo", "escucha": "activo", "pregunta": "ambar", "falla": "rojo"}  # el resto, acento
 
 
-def armar_estilo(colores, cara):
-    tono = TONO.get(cara, "acento")
-    valores = {**colores, "estado": colores[tono],
-               "orilla": colores[tono] if cara in ("pregunta", "falla") else colores["linea"]}
-    return re.sub(r"@(\w+)", lambda m: valores[m[1]], ESTILO)
+def armar_estilo(colores):
+    tonos = "".join(
+        f".tono-{tono} {{ --estado: {colores[tono]}; "
+        f"--orilla: {colores[tono if tono in ('ambar', 'rojo') else 'linea']}; }}\n"
+        for tono in ("acento", "activo", "ambar", "rojo"))
+    return tonos + re.sub(r"@(\w+)", lambda m: colores[m[1]], ESTILO)
 
 
 def correr(vista, ruta, simular=False, instancia=None):
@@ -664,7 +687,8 @@ def correr(vista, ruta, simular=False, instancia=None):
             self.tapado = False
             self.colores = leer_paleta(ruta_paleta())
             self.estilo = Gtk.CssProvider()
-            self.estilo_puesto = None
+            self.estilo.load_from_string(armar_estilo(self.colores))
+            self.tono_puesto = self.lineas_puestas = self.animando = None
             self.reloj_dibujo = self.reloj_cierre = self.reloj_paleta = 0
             self.pantalla = Gdk.Display.get_default()
             # Por encima del gtk.css que instala HyDE con cada tema.
@@ -707,6 +731,8 @@ def correr(vista, ruta, simular=False, instancia=None):
             boton.connect("clicked", lambda *_: self.hacer(vista.alternar))
             self.chica = self.ventana(aplicacion, "rh-robot", MARGEN_DERECHO, MARGEN_ABAJO)
             self.chica.set_child(boton)
+            self.mouse_robot = Gtk.EventControllerMotion()
+            self.chica.add_controller(self.mouse_robot)
 
         def armar_panel(self, aplicacion):
             def texto(clase):
@@ -756,9 +782,10 @@ def correr(vista, ruta, simular=False, instancia=None):
             if self.tapado:
                 return  # no se vería: escribir a ciegas es peor que nada
             enfocar = vista.alternar_con_teclado(self.panel.is_active())
-            self.actualizar()
             if enfocar:
-                self.enfocar()
+                # Hyprland le da el teclado al panel al aparecer: si ya estaba, aparece de nuevo.
+                self.panel.set_visible(False)
+            self.actualizar(con_teclado=enfocar)
 
         def pantallas(self, monitor, tapado):
             self.monitor, self.tapado = monitor, tapado
@@ -788,7 +815,8 @@ def correr(vista, ruta, simular=False, instancia=None):
             def no_salio(motivo):
                 if not self.entrada.get_text():
                     self.entrada.set_text(texto)  # para no tener que escribirlo de nuevo
-                self.hacer(vista.sin_servicio if motivo == SIN_SERVICIO else vista.fallo_al_pedir, motivo)
+                self.hacer(vista.sin_servicio if motivo == SIN_SERVICIO else vista.fallo_al_pedir,
+                           motivo, time.monotonic())
             threading.Thread(target=trabajo, daemon=True).start()
 
         def cambio_el_teclado(self, *_):
@@ -811,34 +839,44 @@ def correr(vista, ruta, simular=False, instancia=None):
 
         # Dibujo
 
-        def actualizar(self):
+        def actualizar(self, con_teclado=False):
+            if vista.vence is not None and not self.reloj_cierre:
+                self.reloj_cierre = GLib.timeout_add(250, self.revisar_cierre)
+            if vista.en_pantalla:  # si se va, se va como estaba
+                self.llenar()
+            self.mostrar(con_teclado)
+
+        def llenar(self):
             self.corto.set_text(vista.corto)
             self.estado.set_text(vista.estado)
             self.pedido.set_text(vista.pedido)
             self.pedido.set_visible(bool(vista.pedido))
-            while hijo := self.lineas.get_first_child():
-                self.lineas.remove(hijo)
-            for linea in vista.lineas:
-                etiqueta = self.nuevo_texto("linea")
-                etiqueta.set_text(linea)
-                self.lineas.append(etiqueta)
+            if vista.lineas != self.lineas_puestas:
+                self.lineas_puestas = vista.lineas
+                while hijo := self.lineas.get_first_child():
+                    self.lineas.remove(hijo)
+                for linea in vista.lineas:
+                    etiqueta = self.nuevo_texto("linea")
+                    etiqueta.set_text(linea)
+                    self.lineas.append(etiqueta)
             self.rollo.set_visible(bool(vista.lineas))
             self.boton_cancelar.set_visible(vista.segundos is not None)
             self.boton_descartar.set_visible(vista.fase == "error")
             self.robot.cara = vista.cara
-            self.robot.tono = rgba(self.colores[f"cara_{TONO.get(vista.cara, 'acento')}"])
+            tono = TONO.get(vista.cara, "acento")
+            self.robot.tono = rgba(self.colores[f"cara_{tono}"])
             self.robot.queue_draw()
-            estilo = armar_estilo(self.colores, vista.cara)
-            if estilo != self.estilo_puesto:
-                self.estilo_puesto = estilo
-                self.estilo.load_from_string(estilo)
-            if vista.vence is not None and not self.reloj_cierre:
-                self.reloj_cierre = GLib.timeout_add(500, self.revisar_cierre)
-            self.mostrar()
+            if tono != self.tono_puesto:
+                for ventana in (self.chica, self.panel):
+                    if self.tono_puesto:
+                        ventana.remove_css_class(f"tono-{self.tono_puesto}")
+                    ventana.add_css_class(f"tono-{tono}")
+                self.tono_puesto = tono
 
         def revisar_cierre(self):
-            en_uso = self.tapado or (self.panel.get_mapped() and (
-                self.panel.is_active() or self.mouse.contains_pointer() or bool(self.entrada.get_text())))
+            en_uso = (self.tapado
+                      or self.panel.get_mapped() and (self.panel.is_active() or self.mouse.contains_pointer())
+                      or self.chica.get_mapped() and self.mouse_robot.contains_pointer())
             vista.tic(time.monotonic(), en_uso)
             if vista.vence is not None:
                 return GLib.SOURCE_CONTINUE
@@ -846,11 +884,11 @@ def correr(vista, ruta, simular=False, instancia=None):
             self.actualizar()
             return GLib.SOURCE_REMOVE
 
-        def mostrar(self):
-            """Pone cada ventana en su monitor, o la esconde."""
-            for ventana, va in ((self.chica, True), (self.panel, vista.abierto)):
+        def mostrar(self, con_teclado=False):
+            """Pone cada ventana en su monitor, o la esconde. Escondida no deja nada en pantalla."""
+            monitor = next((m for m in self.pantalla.get_monitors() if m.get_connector() == self.monitor), None)
+            for ventana, va in ((self.chica, vista.en_pantalla), (self.panel, vista.abierto)):
                 va = va and not self.tapado
-                monitor = next((m for m in self.pantalla.get_monitors() if m.get_connector() == self.monitor), None)
                 # Mientras se escribe, el panel no se va a otro monitor.
                 if monitor and monitor != Capa.get_monitor(ventana) and not self.panel.is_active():
                     ventana.set_visible(False)
@@ -859,30 +897,29 @@ def correr(vista, ruta, simular=False, instancia=None):
                     if ventana is self.panel:
                         # Hyprland le da el teclado a lo que aparece aceptándolo. Al abrirse solo no
                         # tiene que robárselo a la ventana en uso: lo acepta cuando llega el mouse.
-                        Capa.set_keyboard_mode(ventana, Capa.KeyboardMode.NONE)
+                        Capa.set_keyboard_mode(
+                            ventana, Capa.KeyboardMode.ON_DEMAND if con_teclado else Capa.KeyboardMode.NONE)
                     ventana.present()
                 elif not va and ventana.get_visible():
                     ventana.set_visible(False)
             self.animar()
             return GLib.SOURCE_REMOVE
 
-        def enfocar(self):
-            """Pone el cursor en el cuadro de texto, sin necesidad del mouse."""
-            self.panel.set_visible(False)
-            Capa.set_keyboard_mode(self.panel, Capa.KeyboardMode.ON_DEMAND)
-            self.panel.present()
-            self.entrada.grab_focus()
-
         def animar(self):
-            """Arranca o frena el movimiento: en reposo solo hay un parpadeo cada 5 segundos."""
+            """Arranca o frena el movimiento, si hace falta: escondido no hay ninguno."""
+            quiere = vista.cara if (
+                self.ajustes.get_property("gtk-enable-animations") and self.chica.get_visible()
+                and vista.cara in ("reposo", "piensa", "escucha")) else None
+            if quiere == self.animando:
+                return
+            self.animando = quiere
             if self.reloj_dibujo:
                 GLib.source_remove(self.reloj_dibujo)
                 self.reloj_dibujo = 0
             self.robot.momento = None
-            if (self.ajustes.get_property("gtk-enable-animations") and self.chica.get_visible()
-                    and vista.cara in ("reposo", "piensa", "escucha")):
+            if quiere:
                 self.empezo = time.monotonic()
-                self.reloj_dibujo = (GLib.timeout_add_seconds(5, self.parpadear) if vista.cara == "reposo"
+                self.reloj_dibujo = (GLib.timeout_add_seconds(5, self.parpadear) if quiere == "reposo"
                                      else GLib.timeout_add(50, self.cuadro))
             self.robot.queue_draw()
 
@@ -893,9 +930,10 @@ def correr(vista, ruta, simular=False, instancia=None):
 
         def cuadro(self):
             momento = time.monotonic() - self.empezo
-            if vista.cara == "reposo" and momento > 0.3:
-                self.reloj_dibujo = 0
-                self.animar()
+            if self.animando == "reposo" and momento > 0.3:
+                self.robot.momento = None
+                self.robot.queue_draw()
+                self.reloj_dibujo = GLib.timeout_add_seconds(5, self.parpadear)
                 return GLib.SOURCE_REMOVE
             self.robot.momento = momento
             self.robot.queue_draw()
@@ -917,6 +955,7 @@ def correr(vista, ruta, simular=False, instancia=None):
         def releer_paleta(self):
             self.reloj_paleta = 0
             self.colores = leer_paleta(ruta_paleta())
+            self.estilo.load_from_string(armar_estilo(self.colores))
             self.actualizar()
             return GLib.SOURCE_REMOVE
 
@@ -935,7 +974,7 @@ def correr(vista, ruta, simular=False, instancia=None):
         if instancia:
             instancia.atender(en_gtk(pantalla.alternar_con_teclado))
             evento = en_gtk(lambda e: pantalla.hacer(vista.evento, e, time.monotonic()))
-            corte = en_gtk(lambda motivo: pantalla.hacer(vista.sin_servicio, motivo))
+            corte = en_gtk(lambda motivo: pantalla.hacer(vista.sin_servicio, motivo, time.monotonic()))
 
             def escuchar():
                 while True:
@@ -958,6 +997,8 @@ def main(argumentos=None):
     modo.add_argument("--demo", choices=DEMOS, metavar="ESTADO",
                       help=f"muestra un estado de ejemplo, sin el servicio: {', '.join(DEMOS)}")
     modo.add_argument("--simular", action="store_true", help="los pedidos muestran lo que harían, sin ejecutar nada")
+    analizador.add_argument("--siempre-visible", action="store_true",
+                            help="no se esconde en reposo; con --alternar no tiene efecto")
     opciones = analizador.parse_args(argumentos)
 
     control = ruta_corrida("RH_ASISTENTE_ROBOT_SOCKET", "rh-asistente-robot.sock")
@@ -969,12 +1010,12 @@ def main(argumentos=None):
               file=sys.stderr)
         return 1
     if opciones.demo:
-        return correr(vista_de_demo(opciones.demo), servicio)
+        return correr(vista_de_demo(opciones.demo, time.monotonic(), opciones.siempre_visible), servicio)
     instancia = Instancia(control)
     if not instancia.tomar():
         return 0  # ya hay uno
     try:
-        return correr(Vista(), servicio, opciones.simular, instancia)
+        return correr(Vista(opciones.siempre_visible), servicio, opciones.simular, instancia)
     finally:
         instancia.soltar()
 
