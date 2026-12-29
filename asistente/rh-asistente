@@ -1,0 +1,1034 @@
+#!/usr/bin/env python3
+"""Asistente del escritorio: Gemini elige acciones de una lista y esta PC las ejecuta.
+
+  rh-asistente servir                     servicio (lo corre systemd)
+  rh-asistente pedir [--simular] "texto"  pide algo; con --simular no ejecuta nada
+  rh-asistente cancelar                   cancela la orden en curso
+  rh-asistente estado                     dice si el servicio está en marcha
+  rh-asistente eventos                    muestra los cambios de estado, un JSON por línea
+
+Lo que responde Gemini no es de confianza: solo corre lo que está en acciones.toml,
+con cada argumento revisado y sin shell. Ver la guía en DOCUMENTACION.md.
+"""
+import argparse
+import contextlib
+import http.client
+import json
+import os
+import queue
+import re
+import shlex
+import signal
+import socket
+import socketserver
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import unicodedata
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+MODELO = "gemini-3.5-flash-lite"
+SERVIDOR = "generativelanguage.googleapis.com"
+LIMITE_RED = 10          # segundos por orden
+CUENTA_REGRESIVA = 5     # segundos para cancelar las acciones de nivel "confirmar"
+MAX_LLAMADAS = 5         # acciones por orden
+MAX_TEXTO = 2000
+MAX_RESPUESTA = 1 << 20
+
+INSTRUCCIONES = (
+    "Sos el asistente de un escritorio Linux. Convertí la orden del usuario en llamadas a las "
+    "funciones disponibles, una por cada cosa que pida y en el mismo orden. Usá solo lo que pidió: "
+    "no agregues acciones. Si es un saludo, una pregunta o algo que ninguna función puede hacer, "
+    "no llames a ninguna."
+)
+
+
+class ErrorAsistente(Exception):
+    """Error con un mensaje listo para mostrar."""
+
+
+class ErrorConfig(ErrorAsistente):
+    """El servicio no puede arrancar así."""
+
+
+class ErrorGemini(ErrorAsistente):
+    """No hubo una respuesta que se pueda usar."""
+
+
+class Rechazo(ErrorAsistente):
+    """La guardia no deja correr la acción."""
+
+
+class Varias(ErrorAsistente):
+    """Hay más de un resultado: tiene que elegir el usuario."""
+
+
+class Fallo(ErrorAsistente):
+    """El comando corrió mal."""
+
+
+# --- Rutas -------------------------------------------------------------------
+
+@dataclass
+class Rutas:
+    socket: Path
+    estado: Path
+    acciones: Path
+    clave: Path
+
+    @classmethod
+    def del_entorno(cls):
+        """Las variables RH_ASISTENTE_* permiten probar sin tocar lo instalado."""
+        casa = Path.home()
+        corrida = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+        def ruta(variable, normal):
+            return Path(os.environ.get(variable) or normal)
+        return cls(
+            socket=ruta("RH_ASISTENTE_SOCKET", f"{corrida}/rh-asistente.sock"),
+            estado=ruta("RH_ASISTENTE_ESTADO", casa / ".local/state/rh-asistente"),
+            acciones=ruta("RH_ASISTENTE_ACCIONES", casa / ".config/rh-asistente/acciones.toml"),
+            clave=casa / ".config/rh-asistente/clave",
+        )
+
+
+# --- Lista de acciones -------------------------------------------------------
+
+PROHIBIDOS = {"sudo", "sudoedit", "pkexec", "doas", "su", "run0"}
+SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh"}
+MARCADOR = re.compile(r"\{(\w+)\}")
+CLAVES_ARGUMENTO = {
+    "opcion": {"opciones"}, "entero": {"minimo", "maximo"}, "texto": {"patron"},
+    "url": set(), "app": set(), "navegador": set(), "archivo": set(),
+}
+
+
+@dataclass
+class Accion:
+    nombre: str
+    descripcion: str
+    nivel: str
+    argumentos: dict
+    comando: list | None = None
+    comando_segun: dict = field(default_factory=dict)
+    comando_con: dict = field(default_factory=dict)
+
+    def elegir_comando(self, valores):
+        for argumento, comando in self.comando_con.items():
+            if argumento in valores:
+                return comando
+        for argumento, comandos in self.comando_segun.items():
+            return comandos[valores[argumento]]
+        return self.comando
+
+    def declaracion(self):
+        """La acción como la entiende Gemini."""
+        funcion = {"name": self.nombre, "description": self.descripcion}
+        if self.argumentos:
+            propiedades = {}
+            for nombre, datos in self.argumentos.items():
+                propiedades[nombre] = {
+                    "type": "INTEGER" if datos["tipo"] == "entero" else "STRING",
+                    "description": datos["descripcion"],
+                }
+                if datos["tipo"] == "opcion":
+                    propiedades[nombre]["enum"] = datos["opciones"]
+            funcion["parameters"] = {
+                "type": "OBJECT",
+                "properties": propiedades,
+                "required": [n for n, d in self.argumentos.items() if not d.get("opcional")],
+            }
+        return funcion
+
+
+def pide_administrador(texto):
+    """Busca sudo y similares como palabra suelta, también dentro de una ruta."""
+    return PROHIBIDOS.intersection(re.split(r"[^A-Za-z0-9_-]+", texto))
+
+
+def _textos(valor):
+    return isinstance(valor, list) and bool(valor) and all(isinstance(v, str) and v for v in valor)
+
+
+def _tabla(valor, donde):
+    if not isinstance(valor, dict):
+        raise ErrorConfig(f"{donde}: tiene que ser una tabla")
+    return valor
+
+
+def _sin_claves_de_mas(datos, permitidas, donde):
+    sobran = set(datos) - permitidas
+    if sobran:
+        raise ErrorConfig(f"{donde}: clave desconocida: {', '.join(sorted(sobran))}")
+
+
+def _revisar_argumento(donde, datos):
+    _tabla(datos, donde)
+    tipo = datos.get("tipo")
+    if not isinstance(tipo, str) or tipo not in CLAVES_ARGUMENTO:
+        raise ErrorConfig(f"{donde}: el tipo tiene que ser uno de: {', '.join(CLAVES_ARGUMENTO)}")
+    propias = CLAVES_ARGUMENTO[tipo]
+    _sin_claves_de_mas(datos, {"tipo", "descripcion", "opcional"} | propias, donde)
+    faltan = ({"descripcion"} | propias) - set(datos)
+    if faltan:
+        raise ErrorConfig(f"{donde}: falta {', '.join(sorted(faltan))}")
+    if not isinstance(datos["descripcion"], str) or not isinstance(datos.get("opcional", False), bool):
+        raise ErrorConfig(f"{donde}: descripcion es un texto y opcional es true o false")
+    if tipo == "opcion":
+        if not _textos(datos["opciones"]):
+            raise ErrorConfig(f"{donde}: opciones tiene que ser una lista de textos")
+        if any(pide_administrador(o) for o in datos["opciones"]):
+            raise ErrorConfig(f"{donde}: no se permiten opciones que pidan permisos de administrador")
+    if tipo == "entero" and not all(type(datos[c]) is int for c in propias):
+        raise ErrorConfig(f"{donde}: minimo y maximo tienen que ser números enteros")
+    if tipo == "texto":
+        try:
+            re.compile(datos["patron"])
+        except (re.error, TypeError):
+            raise ErrorConfig(f"{donde}: el patron no es una expresión regular válida") from None
+
+
+def _revisar_comando(donde, comando, disponibles):
+    if not _textos(comando):
+        raise ErrorConfig(f"{donde}: el comando tiene que ser una lista de textos")
+    for parte in comando:
+        if pide_administrador(parte):
+            raise ErrorConfig(f"{donde}: no se permiten comandos que pidan permisos de administrador ({parte})")
+        if os.path.basename(parte) in SHELLS:
+            raise ErrorConfig(f"{donde}: no se permite un intérprete de comandos ({parte})")
+        for nombre in MARCADOR.findall(parte):
+            if nombre not in disponibles:
+                raise ErrorConfig(f"{donde}: el marcador {{{nombre}}} no corresponde a un argumento que siempre llegue")
+    if MARCADOR.search(comando[0]):
+        raise ErrorConfig(f"{donde}: el programa no puede salir de un argumento")
+
+
+def _revisar_accion(nombre, datos):
+    _tabla(datos, nombre)
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", nombre):
+        raise ErrorConfig(f"{nombre}: el nombre lleva solo minúsculas sin acento, números y _")
+    _sin_claves_de_mas(
+        datos, {"descripcion", "nivel", "argumentos", "comando", "comando_segun", "comando_con"}, nombre)
+    if not isinstance(datos.get("descripcion"), str):
+        raise ErrorConfig(f"{nombre}: falta descripcion")
+    if datos.get("nivel") not in ("directo", "confirmar"):
+        raise ErrorConfig(f'{nombre}: el nivel tiene que ser "directo" o "confirmar"')
+
+    argumentos = _tabla(datos.get("argumentos", {}), f"{nombre}.argumentos")
+    for argumento, detalle in argumentos.items():
+        _revisar_argumento(f"{nombre}.{argumento}", detalle)
+    siempre = {a for a, d in argumentos.items() if not d.get("opcional")}
+
+    segun = _tabla(datos.get("comando_segun", {}), f"{nombre}.comando_segun")
+    con = _tabla(datos.get("comando_con", {}), f"{nombre}.comando_con")
+    if ("comando" in datos) == bool(segun) or len(segun) > 1:
+        raise ErrorConfig(f"{nombre}: lleva comando o comando_segun con un solo argumento, no los dos")
+    if "comando" in datos:
+        _revisar_comando(nombre, datos["comando"], siempre)
+    for argumento, comandos in segun.items():
+        donde = f"{nombre}.comando_segun.{argumento}"
+        _tabla(comandos, donde)
+        if argumento not in siempre or argumentos[argumento]["tipo"] != "opcion":
+            raise ErrorConfig(f"{donde}: tiene que ser un argumento obligatorio de tipo opcion")
+        if set(comandos) != set(argumentos[argumento]["opciones"]):
+            raise ErrorConfig(f"{donde}: tiene que haber un comando por cada opción")
+        for opcion, comando in comandos.items():
+            _revisar_comando(f"{donde}.{opcion}", comando, siempre)
+    for argumento, comando in con.items():
+        if argumento not in argumentos or argumento in siempre:
+            raise ErrorConfig(f"{nombre}.comando_con.{argumento}: tiene que ser un argumento opcional")
+        _revisar_comando(f"{nombre}.comando_con.{argumento}", comando, siempre | {argumento})
+    return Accion(nombre, datos["descripcion"], datos["nivel"], argumentos, datos.get("comando"), segun, con)
+
+
+def cargar_acciones(ruta):
+    try:
+        datos = tomllib.loads(Path(ruta).read_text(encoding="utf-8"))
+        if not datos:
+            raise ErrorConfig("la lista está vacía")
+        return {nombre: _revisar_accion(nombre, accion) for nombre, accion in datos.items()}
+    except FileNotFoundError:
+        raise ErrorConfig(f"No existe la lista de acciones {ruta}") from None
+    except (OSError, ValueError) as error:  # incluye los errores de TOML y de codificación
+        raise ErrorConfig(f"No se pudo leer {ruta}: {error}") from None
+    except ErrorConfig as error:
+        raise ErrorConfig(f"{ruta}: {error}") from None
+
+
+# --- Búsqueda de apps y archivos ---------------------------------------------
+
+def normalizar(texto):
+    """Minúsculas y sin acentos, para comparar lo dicho con lo escrito."""
+    texto = unicodedata.normalize("NFKD", texto.casefold())
+    return " ".join("".join(c for c in texto if not unicodedata.combining(c)).split())
+
+
+def palabras(texto):
+    return re.findall(r"\w+", normalizar(texto))
+
+
+def carpetas_de_apps():
+    """En orden: la primera que define una app gana."""
+    casa = Path.home()
+    return [
+        casa / ".local/share/applications",
+        casa / ".local/share/flatpak/exports/share/applications",
+        Path("/var/lib/flatpak/exports/share/applications"),
+        Path("/usr/share/applications"),
+    ]
+
+
+def leer_desktop(ruta):
+    """Claves del grupo principal de un .desktop."""
+    datos, dentro = {}, False
+    with contextlib.suppress(OSError):
+        for linea in ruta.read_text(encoding="utf-8", errors="replace").splitlines():
+            if linea.startswith("["):
+                dentro = linea.strip() == "[Desktop Entry]"
+            elif dentro and "=" in linea and not linea.startswith("#"):
+                clave, valor = linea.split("=", 1)
+                datos.setdefault(clave.strip(), valor.strip())
+    return datos
+
+
+def buscar_app(nombre, carpetas, solo_navegadores=False):
+    """Ruta del .desktop que corresponde al nombre dicho."""
+    dicho, dichas = normalizar(nombre), palabras(nombre)
+    vistos = set()
+    iguales, por_id, parecidas = {}, {}, {}
+    for carpeta in carpetas:
+        for ruta in sorted(carpeta.rglob("*.desktop")):
+            ident = "-".join(ruta.relative_to(carpeta).with_suffix("").parts)
+            if ident in vistos:
+                continue
+            vistos.add(ident)
+            datos = leer_desktop(ruta)
+            if (datos.get("Type") != "Application" or not datos.get("Name")
+                    or "true" in (datos.get("NoDisplay"), datos.get("Hidden"))):
+                continue
+            if solo_navegadores and "WebBrowser" not in datos.get("Categories", "").split(";"):
+                continue
+            nombres = [v for c, v in datos.items() if c == "Name" or c.startswith("Name[es")]
+            hallada = (ruta, datos)
+            if dicho in map(normalizar, nombres):
+                iguales.setdefault(datos["Name"], hallada)
+            if "".join(dichas) in ("".join(palabras(ident)), "".join(palabras(ident.rsplit(".", 1)[-1]))):
+                por_id.setdefault(datos["Name"], hallada)
+            if dichas and any(
+                    all(any(p.startswith(d) for p in palabras(n)) for d in dichas) for n in nombres):
+                parecidas.setdefault(datos["Name"], hallada)
+    halladas = iguales or por_id or parecidas
+    if not halladas:
+        raise Rechazo(f"no encontré {'el navegador' if solo_navegadores else 'la app'} «{nombre}»")
+    if len(halladas) > 1:
+        raise Varias(", ".join(sorted(halladas)[:10]))
+    ((ruta, datos),) = halladas.values()
+    if pide_administrador(datos.get("Exec", "")):
+        raise Rechazo(f"«{datos['Name']}» pide permisos de administrador")
+    return str(ruta)
+
+
+def buscar_archivos(nombre, casa, segundos=4, maximo=10):
+    """Archivos cuyo nombre contiene lo dicho. Devuelve (rutas, si quedó algo sin mirar).
+
+    Recorre primero lo más cercano a la carpeta personal, sin carpetas ocultas ni
+    node_modules. Si alguno se llama exactamente así, los demás no cuentan.
+    """
+    dicho = normalizar(nombre.removeprefix(f"{casa}/").removeprefix("~/"))
+    dichas = palabras(nombre)
+    if not dichas:
+        return [], False
+    limite = time.monotonic() + segundos
+    exactos, parecidos, cortada = [], [], False
+    pendientes = deque([str(casa)])
+    while pendientes:
+        # Con nombre completo se sigue mirando: el exacto puede aparecer más adentro.
+        if (time.monotonic() > limite or len(exactos) >= maximo
+                or (len(parecidos) >= maximo and "." not in dicho)):
+            cortada = True
+            break
+        try:
+            entradas = sorted(os.scandir(pendientes.popleft()), key=lambda e: e.name)
+        except OSError:
+            continue
+        for entrada in entradas:
+            if entrada.name.startswith(".") or entrada.name == "node_modules":
+                continue
+            try:
+                if entrada.is_dir(follow_symlinks=False):
+                    pendientes.append(entrada.path)
+                    continue
+                if not entrada.is_file():
+                    continue
+            except OSError:
+                continue
+            archivo = normalizar(entrada.name)
+            relativa = normalizar(os.path.relpath(entrada.path, casa))
+            if archivo == dicho or ("/" in dicho and f"/{relativa}".endswith(f"/{dicho}")):
+                exactos.append(entrada.path)
+            elif all(p in archivo for p in dichas):
+                parecidos.append(entrada.path)
+    hallados = exactos or parecidos
+    return hallados[:maximo], cortada or len(hallados) > maximo
+
+
+# --- Guardia -----------------------------------------------------------------
+
+class Guardia:
+    """Convierte una llamada de Gemini en un comando de la lista, o la rechaza."""
+
+    def __init__(self, acciones, carpetas_apps, casa):
+        self.acciones = acciones
+        self.carpetas_apps = carpetas_apps
+        self.casa = casa
+
+    def preparar(self, nombre, argumentos):
+        accion = self.acciones.get(nombre)
+        if accion is None:
+            raise Rechazo("esa acción no está en la lista")
+        sobran = set(argumentos) - set(accion.argumentos)
+        if sobran:
+            raise Rechazo("tiene argumentos que esa acción no usa")
+        valores = {}
+        for argumento, datos in accion.argumentos.items():
+            valor = argumentos.get(argumento)
+            if valor is None or (valor == "" and datos.get("opcional")):
+                if datos.get("opcional"):
+                    continue
+                raise Rechazo(f"falta {argumento}")
+            valores[argumento] = self._revisar(argumento, datos, valor)
+        # En una sola pasada: lo que trae un valor no se vuelve a reemplazar.
+        return accion, [MARCADOR.sub(lambda m: valores[m[1]], parte)
+                        for parte in accion.elegir_comando(valores)]
+
+    def _revisar(self, argumento, datos, valor):
+        tipo = datos["tipo"]
+        if tipo == "entero":
+            if type(valor) is not int or not datos["minimo"] <= valor <= datos["maximo"]:
+                raise Rechazo(f"{argumento} tiene que ser un número entre {datos['minimo']} y {datos['maximo']}")
+            return str(valor)
+        if not isinstance(valor, str) or not valor.strip() or len(valor) > MAX_TEXTO or not valor.isprintable():
+            raise Rechazo(f"{argumento} no es un texto válido")
+        if tipo == "opcion":
+            if valor not in datos["opciones"]:
+                raise Rechazo(f"{argumento} tiene que ser: {', '.join(datos['opciones'])}")
+        elif tipo == "texto":
+            # Con guion adelante el programa lo tomaría como una opción suya.
+            if valor.startswith("-") or not re.fullmatch(datos["patron"], valor):
+                raise Rechazo(f"{argumento} no tiene el formato permitido")
+        elif tipo == "url":
+            self._revisar_url(argumento, valor)
+        elif tipo == "archivo":
+            return self._archivo(valor)
+        else:
+            return buscar_app(valor, self.carpetas_apps, solo_navegadores=tipo == "navegador")
+        return valor
+
+    @staticmethod
+    def _revisar_url(argumento, valor):
+        try:
+            partes = urlsplit(valor)
+            valida = partes.scheme in ("http", "https") and bool(partes.hostname) and " " not in valor
+        except ValueError:
+            valida = False
+        if not valida:
+            raise Rechazo(f"{argumento} tiene que ser una dirección http:// o https://")
+
+    def _archivo(self, nombre):
+        rutas, cortada = buscar_archivos(nombre, self.casa)
+        if not rutas:
+            raise Rechazo(f"no encontré ningún archivo «{nombre}»"
+                          + (" en el tiempo de búsqueda" if cortada else ""))
+        if len(rutas) > 1:
+            raise Varias(", ".join(f"~/{os.path.relpath(r, self.casa)}" for r in rutas)
+                         + (" y puede haber más" if cortada else ""))
+        return rutas[0]
+
+
+def ejecutar(argv):
+    """Corre el comando sin shell. Su salida de error queda en el journal del servicio."""
+    try:
+        proceso = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+    except FileNotFoundError:
+        raise Fallo(f"{argv[0]} no está instalado") from None
+    except (OSError, ValueError) as error:
+        raise Fallo(f"no se pudo correr {argv[0]} ({type(error).__name__})") from None
+    try:
+        codigo = proceso.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        return "sigue en marcha"
+    if codigo:
+        raise Fallo(f"{argv[0]} terminó con código {codigo} (ver journalctl --user -u rh-asistente)")
+    return ""
+
+
+# --- Gemini ------------------------------------------------------------------
+
+class TransporteHTTPS:
+    """Mantiene una conexión abierta con Gemini, para no pagar el saludo TLS en cada orden."""
+
+    OCIOSA = 200  # segundos; Google cierra las conexiones quietas poco después
+
+    def __init__(self, conectar=None, limite=LIMITE_RED):
+        contexto = None if conectar else ssl.create_default_context()
+        self._conectar = conectar or (
+            lambda: http.client.HTTPSConnection(SERVIDOR, timeout=LIMITE_RED, context=contexto))
+        self._limite = limite
+        self._guardada = None  # (conexión, reloj, tiempo suspendido)
+
+    @staticmethod
+    def _relojes():
+        """El segundo valor cambia si la PC se suspendió, y ahí la conexión ya no sirve."""
+        total = time.clock_gettime(time.CLOCK_BOOTTIME)
+        return total, total - time.monotonic()
+
+    def _guardar(self, conexion):
+        self._guardada = (conexion, *self._relojes())
+
+    def _tomar(self):
+        guardada, self._guardada = self._guardada, None
+        if guardada:
+            conexion, reloj, suspendido = guardada
+            ahora, suspendido_ahora = self._relojes()
+            if ahora - reloj < self.OCIOSA and abs(suspendido_ahora - suspendido) < 1:
+                return conexion
+            conexion.close()
+        return None
+
+    def preparar(self):
+        """Abre la conexión por adelantado. Si no se puede, se verá al pedir algo."""
+        with contextlib.suppress(OSError):
+            conexion = self._conectar()
+            conexion.connect()
+            self._guardar(conexion)
+
+    def enviar(self, cuerpo, clave):
+        """Devuelve (código HTTP, respuesta). TimeoutError si pasa el límite en total."""
+        caja = queue.SimpleQueue()
+
+        def trabajo():
+            try:
+                caja.put((self._enviar(cuerpo, clave), None))
+            except Exception as error:
+                caja.put((None, error))
+        # En otro hilo porque el límite de http.client es por paso y no cubre el DNS.
+        threading.Thread(target=trabajo, daemon=True).start()
+        try:
+            resultado, error = caja.get(timeout=self._limite)
+        except queue.Empty:
+            raise TimeoutError from None
+        if error:
+            raise error
+        estado, datos, conexion = resultado
+        if conexion:
+            self._guardar(conexion)
+        return estado, datos
+
+    def _enviar(self, cuerpo, clave):
+        datos = json.dumps(cuerpo).encode()
+        conexion = self._tomar()
+        if conexion:
+            try:
+                return self._una_vez(conexion, datos, clave)
+            except TimeoutError:
+                raise
+            except (OSError, http.client.HTTPException):
+                conexion.close()  # la cerró el servidor: se prueba con una nueva
+        return self._una_vez(self._conectar(), datos, clave)
+
+    @staticmethod
+    def _una_vez(conexion, datos, clave):
+        conexion.request("POST", f"/v1beta/models/{MODELO}:generateContent", datos,
+                         {"Content-Type": "application/json", "x-goog-api-key": clave})
+        respuesta = conexion.getresponse()
+        cuerpo = respuesta.read(MAX_RESPUESTA)
+        if respuesta.will_close or len(cuerpo) >= MAX_RESPUESTA:
+            conexion.close()
+            conexion = None
+        return respuesta.status, cuerpo, conexion
+
+
+class Gemini:
+    def __init__(self, transporte, acciones):
+        self._transporte = transporte
+        self._base = {
+            "systemInstruction": {"parts": [{"text": INSTRUCCIONES}]},
+            "tools": [{"functionDeclarations": [a.declaracion() for a in acciones.values()]}],
+            "generationConfig": {"temperature": 0},
+        }
+
+    def consultar(self, partes, clave):
+        """Manda las partes de la orden (texto, y más adelante audio) y devuelve [(acción, argumentos)]."""
+        cuerpo = {**self._base, "contents": [{"role": "user", "parts": partes}]}
+        try:
+            estado, datos = self._transporte.enviar(cuerpo, clave)
+        except TimeoutError:
+            raise ErrorGemini(f"Gemini no respondió en {LIMITE_RED} s. No hice nada.") from None
+        except (OSError, http.client.HTTPException):
+            raise ErrorGemini("No hay conexión con Gemini. Revisar internet. No hice nada.") from None
+        if estado != 200:
+            raise ErrorGemini(self._explicar(estado, datos))
+        try:
+            return self._llamadas(json.loads(datos))
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            raise ErrorGemini("Gemini dio una respuesta que no se entiende. No hice nada.") from None
+
+    @staticmethod
+    def _explicar(estado, datos):
+        if estado in (401, 403) or b"API_KEY_INVALID" in datos:
+            return "Gemini rechazó la clave. Revisar ~/.config/rh-asistente/clave. No hice nada."
+        if estado == 429:
+            return "Se llegó al límite de uso de Gemini. Probar en un rato. No hice nada."
+        if estado >= 500:
+            return "Gemini no está disponible ahora. Probar en un rato. No hice nada."
+        return f"Gemini respondió con error {estado}. No hice nada."
+
+    @staticmethod
+    def _llamadas(respuesta):
+        candidatos = respuesta.get("candidates") or []
+        if not candidatos:
+            return []
+        llamadas = []
+        for parte in candidatos[0].get("content", {}).get("parts", []):
+            if "functionCall" in parte:
+                nombre = parte["functionCall"]["name"]
+                argumentos = parte["functionCall"].get("args") or {}
+                if not isinstance(nombre, str) or not isinstance(argumentos, dict):
+                    raise TypeError
+                llamadas.append((nombre, argumentos))
+        return llamadas
+
+
+# --- Servicio ----------------------------------------------------------------
+
+ESTADOS_ACCION = {
+    "hecho": "hecho", "simulado": "simulado", "rechazado": "rechazado", "fallo": "falló",
+    "cancelado": "cancelado", "elegir": "hay varios, repetir la orden con uno",
+}
+
+
+def imprimible(texto, maximo=1000):
+    """Sin saltos ni secuencias que alteren la terminal."""
+    texto = "".join(c if c.isprintable() else " " for c in str(texto))
+    return texto if len(texto) <= maximo else texto[:maximo] + "…"
+
+
+def linea(resultado):
+    """Lo que se entendió y lo que se hizo con una acción."""
+    argumentos = ", ".join(f"{imprimible(n, 60)}: {imprimible(v, 200)}" for n, v in resultado["argumentos"].items())
+    texto = imprimible(resultado["accion"], 60) + (f" ({argumentos})" if argumentos else "")
+    texto += f": {ESTADOS_ACCION[resultado['estado']]}"
+    if resultado["detalle"]:
+        separador = ": " if resultado["estado"] == "elegir" else ", "
+        texto += separador + imprimible(resultado["detalle"], 2000)
+    return texto
+
+
+class Orden:
+    """Una orden en curso, que se puede cancelar entre acción y acción."""
+
+    def __init__(self, ident):
+        self.id = ident
+        self.cancelada = threading.Event()
+        self._candado = threading.Lock()
+        self._ejecutando = False
+
+    def empezar(self):
+        """Reserva el paso a ejecutar: desde acá la acción ya no se cancela."""
+        with self._candado:
+            self._ejecutando = not self.cancelada.is_set()
+            return self._ejecutando
+
+    def terminar(self):
+        with self._candado:
+            self._ejecutando = False
+
+    def cancelar(self):
+        """False si hay una acción que ya arrancó."""
+        with self._candado:
+            self.cancelada.set()
+            return not self._ejecutando
+
+
+class Servicio:
+    def __init__(self, rutas, transporte, ejecutor, esperar=None, carpetas_apps=None, casa=None):
+        self.rutas = rutas
+        acciones = cargar_acciones(rutas.acciones)
+        self._guardia = Guardia(
+            acciones, carpetas_de_apps() if carpetas_apps is None else carpetas_apps, casa or Path.home())
+        self._gemini = Gemini(transporte, acciones)
+        self._ejecutor = ejecutor
+        self._esperar = esperar or (lambda evento, segundos: evento.wait(segundos))
+        self._clave = None
+        self._turno = threading.Lock()    # una orden por vez
+        self._candado = threading.Lock()  # protege lo de abajo
+        self._ordenes = {}
+        self._ultima = 0
+        self._suscriptores = []
+        self._evento = {"estado": "reposo"}
+
+    # Salidas: todo lo que sale del servicio pasa por serializar(), que tapa la clave.
+
+    def serializar(self, datos):
+        texto = json.dumps(datos, ensure_ascii=False).encode("utf-8", "replace").decode()
+        return texto.replace(self._clave, "[clave]") if self._clave else texto
+
+    def _emitir(self, estado, **datos):
+        with self._candado:
+            self._evento = {"estado": estado, **datos}
+            texto = self.serializar(self._evento)
+            for cola in self._suscriptores:
+                if cola.full():  # nadie la lee: se pierde lo más viejo
+                    with contextlib.suppress(queue.Empty):
+                        cola.get_nowait()
+                cola.put_nowait(texto)
+
+    def suscribir(self):
+        """Cola con el estado actual y los cambios que sigan."""
+        cola = queue.Queue(maxsize=100)
+        with self._candado:
+            cola.put(self.serializar(self._evento))
+            self._suscriptores.append(cola)
+        return cola
+
+    def desuscribir(self, cola):
+        with self._candado:
+            self._suscriptores.remove(cola)
+
+    def _anotar(self, registro):
+        try:
+            self.rutas.estado.mkdir(mode=0o700, parents=True, exist_ok=True)
+            destino = os.open(self.rutas.estado / "historial.jsonl",
+                              os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with open(destino, "w", encoding="utf-8") as archivo:
+                archivo.write(self.serializar(registro) + "\n")
+        except OSError as error:
+            avisar_error(f"no se pudo escribir el historial ({type(error).__name__})")
+
+    def _leer_clave(self):
+        ruta = self.rutas.clave
+        try:
+            clave = ruta.read_text(encoding="ascii").strip()
+        except FileNotFoundError:
+            clave = ""
+        except OSError:
+            raise ErrorGemini(f"No se pudo leer la clave de Gemini en {ruta}.") from None
+        except ValueError:
+            clave = "?"
+        if not clave:
+            raise ErrorGemini(f"Falta la clave de Gemini en {ruta}.")
+        if not re.fullmatch(r"[\w.\-]{8,}", clave, re.ASCII):
+            raise ErrorGemini(f"La clave de Gemini tiene un formato inválido. Revisar {ruta}.")
+        self._clave = clave
+        return clave
+
+    # Órdenes
+
+    def pedir(self, texto, simular, avisar):
+        if not isinstance(texto, str) or not texto.strip() or len(texto) > MAX_TEXTO:
+            return self._respuesta(f"El pedido tiene que ser un texto de hasta {MAX_TEXTO} letras.", error=True)
+        return self.procesar([{"text": texto}], texto, simular, avisar)
+
+    def procesar(self, partes, texto, simular, avisar):
+        """Orden completa: consulta a Gemini, revisa, ejecuta y anota. avisar() recibe los avances."""
+        with self._candado:
+            self._ultima += 1
+            orden = self._ordenes[self._ultima] = Orden(self._ultima)
+        try:
+            avisar({"tipo": "recibida", "id": orden.id})
+            with self._turno:
+                return self._procesar(orden, partes, texto, simular, avisar)
+        finally:
+            with self._candado:
+                del self._ordenes[orden.id]
+
+    def _procesar(self, orden, partes, texto, simular, avisar):
+        inicio = time.monotonic()
+        resultados = []
+        try:
+            if orden.cancelada.is_set():
+                respuesta = self._respuesta("Orden cancelada.")
+            else:
+                clave = self._leer_clave()
+                self._emitir("pensando", id=orden.id, texto=texto)
+                llamadas = self._gemini.consultar(partes, clave)
+                respuesta = self._atender(orden, llamadas, simular, avisar, resultados)
+        except ErrorAsistente as error:
+            respuesta = self._respuesta(str(error), error=True)
+        except Exception as error:
+            # Sin el mensaje original: podría traer datos de la petición, como la clave.
+            avisar_error(f"error inesperado: {type(error).__name__}")
+            respuesta = self._respuesta(f"Falló algo inesperado ({type(error).__name__}).", error=True)
+        respuesta["acciones"] = resultados
+        respuesta["segundos"] = round(time.monotonic() - inicio, 3)
+        self._anotar({
+            "fecha": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "texto": texto, "simular": simular, "llamadas": resultados,
+            "ok": respuesta["ok"], "resultado": respuesta["texto"], "segundos": respuesta["segundos"],
+        })
+        self._emitir("listo" if respuesta["ok"] else "error", id=orden.id, texto=respuesta["texto"])
+        self._emitir("reposo")
+        return respuesta
+
+    def _atender(self, orden, llamadas, simular, avisar, resultados):
+        if not llamadas:
+            return self._respuesta("No entendí qué hacer. No hice nada.")
+        if len(llamadas) > MAX_LLAMADAS:
+            return self._respuesta(f"Son demasiadas acciones juntas (máximo {MAX_LLAMADAS}). No hice nada.")
+        for nombre, argumentos in llamadas:
+            try:
+                estado, detalle = self._una_accion(orden, nombre, argumentos, simular, avisar)
+            except Rechazo as error:
+                estado, detalle = "rechazado", str(error)
+            except Varias as error:
+                estado, detalle = "elegir", str(error)
+            except Fallo as error:
+                estado, detalle = "fallo", str(error)
+            resultados.append(
+                {"accion": nombre, "argumentos": argumentos, "estado": estado, "detalle": detalle})
+        return self._respuesta("\n".join(map(linea, resultados)),
+                               ok=all(r["estado"] in ("hecho", "simulado") for r in resultados))
+
+    def _una_accion(self, orden, nombre, argumentos, simular, avisar):
+        if orden.cancelada.is_set():
+            return "cancelado", ""
+        accion, argv = self._guardia.preparar(nombre, argumentos)
+        if simular:
+            return "simulado", f"correría: {shlex.join(argv)}"
+        if accion.nivel == "confirmar":
+            avisar({"tipo": "aviso", "texto": f"{nombre}: en {CUENTA_REGRESIVA} segundos. "
+                                              "Para cancelar: rh-asistente cancelar"})
+            for restan in range(CUENTA_REGRESIVA, 0, -1):
+                self._emitir("confirmando", id=orden.id, accion=nombre, segundos=restan)
+                if self._esperar(orden.cancelada, 1):
+                    return "cancelado", ""
+        if not orden.empezar():
+            return "cancelado", ""
+        try:
+            self._emitir("ejecutando", id=orden.id, accion=nombre)
+            return "hecho", self._ejecutor(argv) or ""
+        finally:
+            orden.terminar()
+
+    def cancelar(self, ident=None):
+        """Cancela una orden, o todas las que haya si no se dice cuál."""
+        with self._candado:
+            ordenes = [o for o in self._ordenes.values() if ident in (None, o.id)]
+        if not ordenes:
+            return self._respuesta("No hay ninguna orden para cancelar.", error=True)
+        if all([orden.cancelar() for orden in ordenes]):
+            return self._respuesta("Orden cancelada.", ok=True)
+        return self._respuesta("Una acción ya había empezado y no se puede parar. Se cancela el resto.", error=True)
+
+    def estado(self):
+        with self._candado:
+            actual = self._evento["estado"]
+        clave = "configurada" if self.rutas.clave.is_file() else f"falta en {self.rutas.clave}"
+        return self._respuesta(
+            f"El servicio está en marcha: {actual}.\nModelo: {MODELO}\nClave: {clave}\n"
+            f"Acciones: {', '.join(self._guardia.acciones)}", ok=True)
+
+    @staticmethod
+    def _respuesta(texto, ok=False, error=False):
+        return {"tipo": "resultado", "ok": ok, "error": error, "texto": texto}
+
+
+class Conexion(socketserver.StreamRequestHandler):
+    """Un pedido por conexión: entra una línea JSON y salen una o más."""
+
+    def handle(self):
+        servicio = self.server.servicio
+        try:
+            pedido = json.loads(self.rfile.readline(64 * 1024))
+            orden = pedido.pop("orden")
+        except (ValueError, KeyError, AttributeError, TypeError, RecursionError, OSError):
+            pedido, orden = {}, None
+        if orden == "pedir" and set(pedido) <= {"texto", "simular"} and type(pedido.get("simular", False)) is bool:
+            respuesta = servicio.pedir(pedido.get("texto"), pedido.get("simular", False), self._mandar)
+        elif orden == "cancelar" and set(pedido) <= {"id"}:
+            respuesta = servicio.cancelar(pedido.get("id"))
+        elif orden == "estado" and not pedido:
+            respuesta = servicio.estado()
+        elif orden == "eventos" and not pedido:
+            return self._eventos(servicio)
+        else:
+            respuesta = servicio._respuesta("Pedido mal formado.", error=True)
+        self._mandar(respuesta)
+
+    def _escribir(self, texto):
+        self.wfile.write(texto.encode() + b"\n")
+
+    def _mandar(self, datos):
+        # Si el cliente se fue, la orden sigue igual.
+        with contextlib.suppress(OSError):
+            self._escribir(self.server.servicio.serializar(datos))
+
+    def _eventos(self, servicio):
+        cola = servicio.suscribir()
+        try:
+            while True:
+                try:
+                    self._escribir(cola.get(timeout=30))
+                except queue.Empty:
+                    # Sin novedades: se aprovecha para ver si el cliente sigue ahí.
+                    with contextlib.suppress(BlockingIOError):
+                        if not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT):
+                            return
+        except OSError:
+            pass
+        finally:
+            servicio.desuscribir(cola)
+
+
+class Servidor(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+    request_queue_size = 16
+
+    def __init__(self, servicio):
+        self.servicio = servicio
+        self.ruta = servicio.rutas.socket
+        anterior = os.umask(0o177)  # el socket nace solo para el usuario
+        try:
+            super().__init__(str(self.ruta), Conexion)
+        finally:
+            os.umask(anterior)
+
+    def server_close(self):
+        super().server_close()
+        self.ruta.unlink(missing_ok=True)
+
+
+def crear_servidor(servicio):
+    ruta = servicio.rutas.socket
+    if ruta.is_socket():
+        try:
+            with conectar(ruta):
+                raise ErrorConfig(f"Ya hay un servicio en marcha en {ruta}")
+        except ConnectionRefusedError:
+            ruta.unlink()  # quedó de un servicio que se cortó
+    try:
+        return Servidor(servicio)
+    except OSError as error:
+        raise ErrorConfig(f"No se pudo abrir {ruta}: {error.strerror or error}") from None
+
+
+# --- Cliente -----------------------------------------------------------------
+
+def avisar_error(texto):
+    print(f"rh-asistente: {texto}", file=sys.stderr, flush=True)
+
+
+def conectar(ruta):
+    conexion = socket.socket(socket.AF_UNIX)
+    try:
+        conexion.connect(str(ruta))
+    except OSError:
+        conexion.close()
+        raise
+    return conexion
+
+
+def hablar(ruta, pedido):
+    """Manda un pedido al servicio y va devolviendo sus respuestas."""
+    try:
+        conexion = conectar(ruta)
+    except (FileNotFoundError, ConnectionRefusedError):
+        raise ErrorAsistente(
+            "El servicio no está en marcha. Iniciarlo con: systemctl --user start rh-asistente") from None
+    try:
+        with conexion:
+            conexion.sendall(json.dumps(pedido).encode() + b"\n")
+            for respuesta in conexion.makefile(encoding="utf-8"):
+                yield json.loads(respuesta)
+    except (OSError, ValueError):
+        raise ErrorAsistente("Se cortó la comunicación con el servicio.") from None
+
+
+def pedir_al_servicio(ruta, pedido):
+    """Muestra los avances y el resultado. Devuelve el código de salida."""
+    ident = None
+    try:
+        for respuesta in hablar(ruta, pedido):
+            if respuesta["tipo"] == "recibida":
+                ident = respuesta["id"]
+            elif respuesta["tipo"] == "aviso":
+                print(respuesta["texto"], flush=True)
+            else:
+                print(respuesta["texto"], file=sys.stderr if respuesta["error"] else sys.stdout)
+                return 0 if respuesta["ok"] else 1
+    except KeyboardInterrupt:
+        if ident is not None:  # Ctrl+C también cancela la orden
+            pedir_al_servicio(ruta, {"orden": "cancelar", "id": ident})
+        return 130
+    raise ErrorAsistente("El servicio se cortó antes de responder.")
+
+
+def ver_eventos(ruta):
+    try:
+        for evento in hablar(ruta, {"orden": "eventos"}):
+            print(json.dumps(evento, ensure_ascii=False), flush=True)
+    except KeyboardInterrupt:
+        return 0
+    raise ErrorAsistente("El servicio se cerró.")
+
+
+def servir(rutas):
+    transporte = TransporteHTTPS()
+    try:
+        servidor = crear_servidor(Servicio(rutas, transporte, ejecutar))
+    except ErrorConfig as error:
+        avisar_error(str(error))
+        return 2
+
+    def parar(*_):
+        # shutdown() espera a serve_forever(), que corre en este mismo hilo.
+        threading.Thread(target=servidor.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, parar)
+    signal.signal(signal.SIGINT, parar)
+    threading.Thread(target=transporte.preparar, daemon=True).start()
+    avisar_error(f"escuchando en {rutas.socket}")
+    try:
+        servidor.serve_forever()
+    finally:
+        servidor.server_close()
+    return 0
+
+
+def main(argumentos=None):
+    analizador = argparse.ArgumentParser(
+        prog="rh-asistente", description="Asistente del escritorio: pide acciones con palabras.")
+    ordenes = analizador.add_subparsers(dest="orden", required=True, metavar="orden")
+    ordenes.add_parser("servir", help="deja el servicio en marcha (lo corre systemd)")
+    pedir = ordenes.add_parser("pedir", help="pide algo por texto")
+    pedir.add_argument("--simular", action="store_true", help="muestra lo que haría, sin ejecutar nada")
+    pedir.add_argument("texto", help='la orden, entre comillas: "bajá el brillo"')
+    ordenes.add_parser("cancelar", help="cancela la orden en curso, por ejemplo suspender")
+    ordenes.add_parser("estado", help="dice si el servicio está en marcha")
+    ordenes.add_parser("eventos", help="muestra los cambios de estado, un JSON por línea")
+    opciones = analizador.parse_args(argumentos)
+
+    rutas = Rutas.del_entorno()
+    try:
+        if opciones.orden == "servir":
+            return servir(rutas)
+        if opciones.orden == "eventos":
+            return ver_eventos(rutas.socket)
+        pedido = {"orden": opciones.orden}
+        if opciones.orden == "pedir":
+            pedido.update(texto=opciones.texto, simular=opciones.simular)
+        return pedir_al_servicio(rutas.socket, pedido)
+    except ErrorAsistente as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

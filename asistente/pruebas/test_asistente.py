@@ -1,0 +1,624 @@
+"""Pruebas del asistente: python3 -m unittest discover -s asistente/pruebas
+
+Nunca llaman a la API real ni corren comandos: usan una respuesta de Gemini y un
+ejecutor falsos, y carpetas temporales para el socket, el historial y la config.
+"""
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+CARPETA = Path(__file__).resolve().parent.parent
+
+
+def cargar_programa():
+    """El programa no termina en .py, así que se carga a mano y sin dejar caché."""
+    antes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        cargador = importlib.machinery.SourceFileLoader("rh_asistente", str(CARPETA / "rh-asistente"))
+        modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader("rh_asistente", cargador))
+        cargador.exec_module(modulo)
+        return modulo
+    finally:
+        sys.dont_write_bytecode = antes
+
+
+rh = cargar_programa()
+CLAVE = "AIza-clave-de-prueba_123"
+
+
+def llamada(accion, **argumentos):
+    return {"functionCall": {"name": accion, "args": argumentos}}
+
+
+class GeminiFalso:
+    """Devuelve lo que se le cargue y guarda lo que se le pidió."""
+
+    def __init__(self):
+        self.pedidos = []
+        self.estado = 200
+        self.partes = []
+        self.cuerpo = None
+        self.error = None
+        self.demora = None
+
+    def enviar(self, cuerpo, clave):
+        self.pedidos.append((cuerpo, clave))
+        if self.demora:
+            self.demora.wait(5)
+        if self.error:
+            raise self.error
+        if self.cuerpo is not None:
+            return self.estado, self.cuerpo
+        return self.estado, json.dumps({"candidates": [{"content": {"parts": self.partes}}]}).encode()
+
+
+class Base(unittest.TestCase):
+    """Levanta el servicio en un socket temporal y le habla con el cliente real."""
+
+    def setUp(self):
+        temporal = tempfile.TemporaryDirectory(prefix="rh-asistente-")
+        self.addCleanup(temporal.cleanup)
+        self.raiz = Path(temporal.name)
+        self.apps = self.raiz / "apps"
+        self.casa = self.raiz / "casa"
+        for carpeta in (self.apps, self.casa, self.raiz / "config"):
+            carpeta.mkdir()
+        self.app("firefox", "Firefox", "Categories=Network;WebBrowser;")
+        self.app("org.gnome.Calculator", "Calculator", "Name[es]=Calculadora")
+        self.rutas = rh.Rutas(
+            socket=self.raiz / "a.sock",
+            estado=self.raiz / "estado",
+            acciones=CARPETA / "acciones.toml",
+            clave=self.raiz / "config" / "clave",
+        )
+        self.rutas.clave.write_text(CLAVE + "\n")
+        self.rutas.clave.chmod(0o600)
+        self.gemini = GeminiFalso()
+        self.corridos = []
+        self.esperas = []
+        self.fallar = set()
+
+        entorno = mock.patch.dict(os.environ, {"RH_ASISTENTE_SOCKET": str(self.rutas.socket)})
+        entorno.start()
+        self.addCleanup(entorno.stop)
+
+    def app(self, ident, nombre, extra="", exec_="programa"):
+        (self.apps / f"{ident}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName={nombre}\nExec={exec_}\n{extra}\n")
+
+    def ejecutar(self, argv):
+        self.corridos.append(argv)
+        if argv[0] in self.fallar:
+            raise rh.Fallo("terminó con error 1")
+
+    def esperar(self, evento, segundos):
+        """Reloj falso: anota la espera y no demora."""
+        self.esperas.append(segundos)
+        return evento.is_set()
+
+    def arrancar(self):
+        self.servicio = rh.Servicio(
+            self.rutas, self.gemini, self.ejecutar, esperar=self.esperar,
+            carpetas_apps=[self.apps], casa=self.casa)
+        servidor = rh.crear_servidor(self.servicio)
+        hilo = threading.Thread(target=servidor.serve_forever, kwargs={"poll_interval": 0.01})
+        hilo.start()
+
+        def parar():
+            servidor.shutdown()
+            hilo.join()
+            servidor.server_close()
+        self.addCleanup(parar)
+
+    def cliente(self, *argumentos):
+        salida, errores = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(salida), contextlib.redirect_stderr(errores):
+            codigo = rh.main(list(argumentos))
+        return codigo, salida.getvalue(), errores.getvalue()
+
+    def pedir(self, *partes, texto="una orden", simular=False):
+        self.gemini.partes = list(partes)
+        if not hasattr(self, "servicio"):
+            self.arrancar()
+        return self.cliente("pedir", *(["--simular"] if simular else []), texto)
+
+    def historial(self):
+        return [json.loads(l) for l in (self.rutas.estado / "historial.jsonl").read_text().splitlines()]
+
+
+class Ordenes(Base):
+    def test_accion_permitida_se_ejecuta(self):
+        codigo, salida, errores = self.pedir(llamada("brillo", direccion="bajar"))
+        self.assertEqual((codigo, errores), (0, ""))
+        self.assertEqual(salida, "brillo (direccion: bajar): hecho\n")
+        self.assertEqual(self.corridos, [["brightnessctl", "--quiet", "set", "10%-"]])
+
+    def test_acciones_de_volumen(self):
+        for direccion, final in (("subir", "5%+"), ("bajar", "5%-"), ("silenciar", "toggle")):
+            self.corridos.clear()
+            self.assertEqual(self.pedir(llamada("volumen", direccion=direccion))[0], 0)
+            self.assertEqual([c[0] for c in self.corridos], ["wpctl"])
+            self.assertEqual(self.corridos[0][-1], final)
+
+    def test_accion_desconocida_se_rechaza(self):
+        codigo, salida, _ = self.pedir(llamada("borrar_todo", ruta="/"))
+        self.assertEqual(codigo, 1)
+        self.assertIn("borrar_todo (ruta: /): rechazado, esa acción no está en la lista", salida)
+        self.assertEqual(self.corridos, [])
+
+    def test_argumento_malo_se_rechaza(self):
+        for argumentos in ({"direccion": "10%; reboot"}, {}, {"direccion": 5}, {"direccion": ["bajar"]},
+                           {"direccion": "bajar", "extra": "x"}):
+            codigo, salida, _ = self.pedir(llamada("brillo", **argumentos))
+            self.assertEqual(codigo, 1, argumentos)
+            self.assertIn("rechazado", salida)
+        self.assertEqual(self.corridos, [])
+
+    def test_sin_llamadas_no_entendi(self):
+        codigo, salida, _ = self.pedir({"text": "¡Hola!"}, texto="hola")
+        self.assertEqual((codigo, salida), (1, "No entendí qué hacer. No hice nada.\n"))
+        self.assertEqual(self.corridos, [])
+
+    def test_varias_llamadas_en_orden(self):
+        codigo, salida, _ = self.pedir(
+            llamada("abrir_app", nombre="Firefox"), llamada("abrir_web", url="https://www.youtube.com"))
+        self.assertEqual(codigo, 0)
+        self.assertEqual(self.corridos, [
+            ["gio", "launch", str(self.apps / "firefox.desktop")],
+            ["gio", "open", "https://www.youtube.com"]])
+        self.assertEqual(len(salida.splitlines()), 2)
+
+    def test_un_rechazo_no_frena_al_resto_pero_sale_con_error(self):
+        codigo, _, _ = self.pedir(llamada("nada"), llamada("volumen", direccion="subir"))
+        self.assertEqual(codigo, 1)
+        self.assertEqual(len(self.corridos), 1)
+
+    def test_demasiadas_llamadas_no_corren(self):
+        codigo, salida, _ = self.pedir(*[llamada("brillo", direccion="bajar")] * 6)
+        self.assertEqual(codigo, 1)
+        self.assertIn("demasiadas acciones", salida)
+        self.assertEqual(self.corridos, [])
+
+    def test_comando_que_falla_se_informa(self):
+        self.fallar.add("wpctl")
+        codigo, salida, _ = self.pedir(llamada("volumen", direccion="subir"))
+        self.assertEqual((codigo, salida), (1, "volumen (direccion: subir): falló, terminó con error 1\n"))
+
+    def test_simular_no_ejecuta(self):
+        codigo, salida, _ = self.pedir(
+            llamada("brillo", direccion="subir"), llamada("suspender"), simular=True)
+        self.assertEqual(codigo, 0)
+        self.assertIn("simulado, correría: brightnessctl --quiet set +10%", salida)
+        self.assertIn("simulado, correría: systemctl suspend", salida)
+        self.assertEqual((self.corridos, self.esperas), ([], []))
+        self.assertTrue(self.historial()[0]["simular"])
+
+    def test_simular_mal_formado_no_se_toma_como_real(self):
+        self.gemini.partes = [llamada("brillo", direccion="bajar")]
+        self.arrancar()
+        for pedido in ({"simular": "si"}, {"simulado": True}):
+            respuesta = list(rh.hablar(self.rutas.socket, {"orden": "pedir", "texto": "x", **pedido}))
+            self.assertFalse(respuesta[-1]["ok"])
+        self.assertEqual((self.corridos, self.gemini.pedidos), ([], []))
+
+    def test_pedido_a_gemini(self):
+        self.pedir(texto="bajá el brillo")
+        cuerpo, clave = self.gemini.pedidos[0]
+        self.assertEqual(clave, CLAVE)
+        self.assertEqual(cuerpo["contents"][0]["parts"], [{"text": "bajá el brillo"}])
+        funciones = {f["name"]: f for f in cuerpo["tools"][0]["functionDeclarations"]}
+        self.assertEqual(set(funciones), {
+            "brillo", "volumen", "abrir_app", "abrir_web", "abrir_archivo", "suspender"})
+        parametros = funciones["brillo"]["parameters"]
+        self.assertEqual(parametros["properties"]["direccion"]["enum"], ["subir", "bajar"])
+        self.assertEqual(parametros["required"], ["direccion"])
+        self.assertEqual(funciones["abrir_web"]["parameters"]["required"], ["url"])
+        self.assertNotIn("parameters", funciones["suspender"])
+
+
+class Abrir(Base):
+    def test_app_desconocida_no_corre_nada(self):
+        codigo, salida, _ = self.pedir(llamada("abrir_app", nombre="Fotochop"))
+        self.assertEqual(codigo, 1)
+        self.assertIn("rechazado, no encontré la app «Fotochop»", salida)
+        self.assertEqual(self.corridos, [])
+
+    def test_app_por_nombre_en_espanol_y_por_parte_del_nombre(self):
+        self.app("com.microsoft.VSCode", "Visual Studio Code")
+        for nombre, archivo in (("CALCULADORA", "org.gnome.Calculator"), ("studio code", "com.microsoft.VSCode")):
+            self.corridos.clear()
+            self.pedir(llamada("abrir_app", nombre=nombre))
+            self.assertEqual(self.corridos, [["gio", "launch", str(self.apps / f"{archivo}.desktop")]])
+
+    def test_varias_apps_parecidas_se_devuelven(self):
+        self.app("lo-writer", "LibreOffice Writer")
+        self.app("lo-calc", "LibreOffice Calc")
+        codigo, salida, _ = self.pedir(llamada("abrir_app", nombre="libreoffice"))
+        self.assertEqual(codigo, 1)
+        self.assertIn("LibreOffice Calc", salida)
+        self.assertIn("LibreOffice Writer", salida)
+        self.assertEqual(self.corridos, [])
+
+    def test_app_oculta_o_con_sudo_no_se_abre(self):
+        self.app("oculta", "Oculta", "NoDisplay=true")
+        self.app("raiz", "Raiz", exec_="pkexec /usr/bin/raiz")
+        for nombre in ("Oculta", "Raiz"):
+            self.assertEqual(self.pedir(llamada("abrir_app", nombre=nombre))[0], 1)
+        self.assertEqual(self.corridos, [])
+
+    def test_web_solo_http(self):
+        for url in ("file:///etc/passwd", "javascript:alert(1)", "ftp://x.com", "youtube.com", "--help",
+                    "https://", "https://x.com/a b", "http://[mal"):
+            codigo, salida, _ = self.pedir(llamada("abrir_web", url=url))
+            self.assertEqual(codigo, 1, url)
+            self.assertIn("rechazado", salida)
+        self.assertEqual(self.corridos, [])
+
+    def test_web_con_navegador(self):
+        url = "https://www.youtube.com"
+        self.assertEqual(self.pedir(llamada("abrir_web", url=url, navegador="firefox"))[0], 0)
+        self.assertEqual(self.corridos, [["gio", "launch", str(self.apps / "firefox.desktop"), url]])
+        # Una app que no es navegador no sirve para abrir una web.
+        self.assertEqual(self.pedir(llamada("abrir_web", url=url, navegador="Calculadora"))[0], 1)
+        self.assertEqual(len(self.corridos), 1)
+
+    def test_archivo_unico_se_abre(self):
+        (self.casa / "Documentos").mkdir()
+        archivo = self.casa / "Documentos" / "Factura Año.pdf"
+        archivo.touch()
+        for carpeta in (".oculta", "node_modules"):
+            (self.casa / carpeta).mkdir()
+            (self.casa / carpeta / "factura.pdf").touch()
+        self.assertEqual(self.pedir(llamada("abrir_archivo", nombre="factura ano"))[0], 0)
+        self.assertEqual(self.corridos, [["gio", "open", str(archivo)]])
+
+    def test_varios_archivos_se_devuelven_para_elegir(self):
+        for nombre in ("factura-enero.pdf", "factura-marzo.pdf"):
+            (self.casa / nombre).touch()
+        codigo, salida, _ = self.pedir(llamada("abrir_archivo", nombre="factura"))
+        self.assertEqual(codigo, 1)
+        self.assertEqual(len(salida.splitlines()), 1)
+        self.assertIn("factura-enero.pdf", salida)
+        self.assertIn("factura-marzo.pdf", salida)
+        self.assertEqual(self.corridos, [])
+        # Con el nombre completo ya no hay duda.
+        self.assertEqual(self.pedir(llamada("abrir_archivo", nombre="factura-marzo.pdf"))[0], 0)
+        self.assertEqual(self.corridos, [["gio", "open", str(self.casa / "factura-marzo.pdf")]])
+
+    def test_archivo_inexistente(self):
+        codigo, salida, _ = self.pedir(llamada("abrir_archivo", nombre="../../etc/passwd"))
+        self.assertEqual(codigo, 1)
+        self.assertIn("no encontré ningún archivo", salida)
+        self.assertEqual(self.corridos, [])
+
+    def test_busqueda_con_limites(self):
+        for n in range(40):
+            (self.casa / f"nota{n}.txt").touch()
+        encontrados, cortada = rh.buscar_archivos("nota", self.casa, maximo=5)
+        self.assertEqual((len(encontrados), cortada), (5, True))
+        self.assertEqual(rh.buscar_archivos("nota", self.casa, segundos=-1), ([], True))
+
+
+class Confirmar(Base):
+    def test_suspender_espera_cinco_segundos(self):
+        codigo, salida, _ = self.pedir(llamada("suspender"))
+        self.assertEqual(codigo, 0)
+        self.assertEqual(sum(self.esperas), 5)
+        self.assertEqual(self.corridos, [["systemctl", "suspend"]])
+        self.assertIn("rh-asistente cancelar", salida)
+
+    def test_suspender_se_puede_cancelar(self):
+        en_cuenta, seguir = threading.Event(), threading.Event()
+
+        def esperar(evento, _):
+            en_cuenta.set()
+            seguir.wait(5)
+            return evento.is_set()
+        self.esperar = esperar
+        self.gemini.partes = [llamada("suspender"), llamada("brillo", direccion="bajar")]
+        self.arrancar()
+        respuesta = []
+        hilo = threading.Thread(target=lambda: respuesta.extend(
+            rh.hablar(self.rutas.socket, {"orden": "pedir", "texto": "x", "simular": False})))
+        hilo.start()
+        self.assertTrue(en_cuenta.wait(5))
+        self.assertEqual(self.cliente("cancelar"), (0, "Orden cancelada.\n", ""))
+        seguir.set()
+        hilo.join(5)
+        self.assertEqual([a["estado"] for a in respuesta[-1]["acciones"]], ["cancelado", "cancelado"])
+        self.assertEqual(self.corridos, [])
+
+    def test_cancelar_mientras_piensa(self):
+        self.gemini.demora = threading.Event()
+        self.gemini.partes = [llamada("brillo", direccion="bajar")]
+        self.arrancar()
+        hilo = threading.Thread(target=lambda: list(
+            rh.hablar(self.rutas.socket, {"orden": "pedir", "texto": "x", "simular": False})))
+        hilo.start()
+        limite = time.monotonic() + 5
+        while not self.gemini.pedidos and time.monotonic() < limite:
+            time.sleep(0.005)
+        self.assertEqual(self.cliente("cancelar")[0], 0)
+        self.gemini.demora.set()
+        hilo.join(5)
+        self.assertEqual(self.corridos, [])
+
+    def test_cancelar_sin_nada_pendiente(self):
+        self.arrancar()
+        self.assertEqual(self.cliente("cancelar"), (1, "", "No hay ninguna orden para cancelar.\n"))
+
+
+class Fallas(Base):
+    def comprobar(self, mensaje):
+        codigo, salida, errores = self.pedir(llamada("brillo", direccion="bajar"))
+        self.assertEqual(codigo, 1)
+        self.assertIn(mensaje, errores)
+        self.assertEqual((salida, self.corridos), ("", []))
+
+    def test_sin_red(self):
+        self.gemini.error = OSError("Name or service not known")
+        self.comprobar("No hay conexión con Gemini")
+
+    def test_demora(self):
+        self.gemini.error = TimeoutError()
+        self.comprobar("Gemini no respondió en 10 s")
+
+    def test_error_de_la_api(self):
+        for estado, mensaje in ((400, "error 400"), (403, "rechazó la clave"), (429, "límite de uso"),
+                                (503, "no está disponible")):
+            self.gemini.estado = estado
+            self.comprobar(mensaje)
+
+    def test_respuesta_rara(self):
+        for cuerpo in (b"<html>", b"[]", b'{"candidates": 3}',
+                       b'{"candidates": [{"content": {"parts": [{"functionCall": {"name": 1}}]}}]}'):
+            self.gemini.cuerpo = cuerpo
+            self.comprobar("respuesta que no se entiende")
+
+    def test_sin_clave(self):
+        self.rutas.clave.unlink()
+        self.comprobar("Falta la clave de Gemini")
+        self.assertEqual(self.gemini.pedidos, [])
+
+    def test_servicio_apagado(self):
+        for orden in (["pedir", "hola"], ["estado"], ["eventos"], ["cancelar"]):
+            codigo, salida, errores = self.cliente(*orden)
+            self.assertEqual((codigo, salida), (1, ""))
+            self.assertIn("El servicio no está en marcha", errores)
+
+
+class Privacidad(Base):
+    def test_la_clave_no_aparece_en_ningun_lado(self):
+        self.gemini.cuerpo = json.dumps({"error": {"message": f"clave {CLAVE} inválida"}}).encode()
+        self.arrancar()
+        eventos = self.servicio.suscribir()
+        todo = []
+        for estado in (400, 200):
+            self.gemini.estado = estado
+            todo += self.cliente("pedir", f"mi clave es {CLAVE}")[1:]
+        self.gemini.cuerpo = None
+        todo += self.pedir(llamada("abrir_app", nombre=CLAVE))[1:]
+        self.gemini.error = ValueError(f"Invalid header value {CLAVE}")
+        todo += self.pedir()[1:]
+        todo += self.cliente("estado")[1:]
+        while not eventos.empty():
+            todo.append(eventos.get())
+        todo.append((self.rutas.estado / "historial.jsonl").read_text())
+        self.assertGreater(len(todo), 10)
+        self.assertNotIn(CLAVE, "\n".join(todo))
+
+    def test_clave_mal_formada_no_se_muestra(self):
+        self.rutas.clave.write_text("clave\nrara")
+        codigo, salida, errores = self.pedir()
+        self.assertEqual(codigo, 1)
+        self.assertIn("La clave de Gemini tiene un formato inválido", errores)
+        self.assertNotIn("rara", salida + errores)
+
+    def test_historial(self):
+        self.pedir(llamada("brillo", direccion="bajar"), texto="bajá el brillo")
+        (linea,) = self.historial()
+        self.assertEqual(linea["texto"], "bajá el brillo")
+        self.assertEqual(linea["llamadas"], [
+            {"accion": "brillo", "argumentos": {"direccion": "bajar"}, "estado": "hecho", "detalle": ""}])
+        self.assertTrue(linea["ok"])
+        self.assertIsInstance(linea["segundos"], float)
+        self.pedir(texto="otra")
+        self.assertEqual([l["texto"] for l in self.historial()], ["bajá el brillo", "otra"])
+        self.assertEqual((self.rutas.estado / "historial.jsonl").stat().st_mode & 0o777, 0o600)
+
+    def test_socket_solo_para_el_usuario(self):
+        self.arrancar()
+        self.assertEqual(self.rutas.socket.stat().st_mode & 0o777, 0o600)
+
+    def test_no_imprime_secuencias_de_control(self):
+        _, salida, _ = self.pedir(llamada("abrir_app", nombre="x\x1b[2J\ny"))
+        self.assertNotIn("\x1b", salida)
+        self.assertEqual(len(salida.splitlines()), 1)
+
+
+class EstadoYEventos(Base):
+    def test_estado(self):
+        self.arrancar()
+        codigo, salida, _ = self.cliente("estado")
+        self.assertEqual(codigo, 0)
+        self.assertIn("en marcha", salida)
+        self.assertIn("reposo", salida)
+
+    def test_eventos_de_una_orden(self):
+        self.gemini.partes = [llamada("suspender")]
+        self.arrancar()
+        with socket.socket(socket.AF_UNIX) as conexion:
+            conexion.settimeout(5)
+            conexion.connect(str(self.rutas.socket))
+            conexion.sendall(b'{"orden": "eventos"}\n')
+            lineas = conexion.makefile()
+            estados = [json.loads(lineas.readline())]
+            self.cliente("pedir", "suspendete")
+            while len(estados) == 1 or estados[-1]["estado"] != "reposo":
+                estados.append(json.loads(lineas.readline()))
+        self.assertEqual([e["estado"] for e in estados],
+                         ["reposo", "pensando"] + ["confirmando"] * 5 + ["ejecutando", "listo", "reposo"])
+        self.assertEqual([e["segundos"] for e in estados if e["estado"] == "confirmando"], [5, 4, 3, 2, 1])
+
+    def test_segundo_servicio_no_pisa_al_primero(self):
+        self.arrancar()
+        with self.assertRaisesRegex(rh.ErrorConfig, "Ya hay un servicio"):
+            rh.crear_servidor(self.servicio)
+        self.assertEqual(self.cliente("estado")[0], 0)
+
+    def test_socket_abandonado_se_reemplaza(self):
+        with socket.socket(socket.AF_UNIX) as viejo:
+            viejo.bind(str(self.rutas.socket))
+        self.arrancar()
+        self.assertEqual(self.cliente("estado")[0], 0)
+
+
+class ListaDeAcciones(unittest.TestCase):
+    def cargar(self, texto):
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / "acciones.toml"
+            ruta.write_text(texto)
+            return rh.cargar_acciones(ruta)
+
+    def accion(self, comando, nivel="directo", extra=""):
+        return self.cargar(f'[x]\ndescripcion = "x"\nnivel = "{nivel}"\ncomando = {json.dumps(comando)}\n{extra}')
+
+    def test_se_niega_a_cargar_comandos_de_administrador(self):
+        for comando in (["sudo", "ls"], ["/usr/bin/pkexec", "ls"], ["env", "doas", "ls"], ["su", "-c", "ls"],
+                        ["programa", "--con=sudo ls"]):
+            with self.assertRaisesRegex(rh.ErrorConfig, "administrador", msg=comando):
+                self.accion(comando)
+        # También si llega por una opción o por un comando alternativo.
+        for extra in ('[x.argumentos.a]\ntipo = "opcion"\nopciones = ["sudo"]\ndescripcion = "a"',
+                      '[x.argumentos.a]\ntipo = "app"\ndescripcion = "a"\nopcional = true\n'
+                      '[x.comando_con]\na = ["sudo", "{a}"]'):
+            with self.assertRaisesRegex(rh.ErrorConfig, "administrador"):
+                self.accion(["ls"], extra=extra)
+        self.accion(["suma", "resumen"])
+
+    def test_se_niega_a_cargar_listas_mal_escritas(self):
+        malos = {
+            "intérprete": (["bash", "-c", "ls"],),
+            "marcador": (["ls", "{no}"],),
+            "programa": (["{a}"], "directo", '[x.argumentos.a]\ntipo = "url"\ndescripcion = "a"'),
+            "nivel": (["ls"], "libre"),
+            "lista de textos": ("ls -l",),
+            "patron": (["ls"], "directo", '[x.argumentos.a]\ntipo = "texto"\ndescripcion = "a"'),
+            "desconocida": (["ls"], "directo", "[x.argumento]"),
+        }
+        for mensaje, partes in malos.items():
+            with self.assertRaisesRegex(rh.ErrorConfig, mensaje):
+                self.accion(*partes)
+        with self.assertRaises(rh.ErrorConfig):
+            self.cargar("esto no es toml")
+
+    def test_servir_informa_la_lista_mala_y_no_arranca(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta)
+            (ruta / "a.toml").write_text('[x]\ndescripcion="x"\nnivel="directo"\ncomando=["sudo","ls"]')
+            entorno = {"RH_ASISTENTE_SOCKET": str(ruta / "s"), "RH_ASISTENTE_ESTADO": str(ruta),
+                       "RH_ASISTENTE_ACCIONES": str(ruta / "a.toml")}
+            errores = io.StringIO()
+            # Si la lista mala pasara, la prueba falla en vez de quedar escuchando.
+            with (mock.patch.dict(os.environ, entorno), contextlib.redirect_stderr(errores),
+                  mock.patch.object(rh, "Servidor", side_effect=AssertionError)):
+                self.assertEqual(rh.main(["servir"]), 2)
+            self.assertIn("administrador", errores.getvalue())
+            self.assertFalse((ruta / "s").exists())
+
+    def test_texto_y_entero(self):
+        acciones = self.accion(["ls", "{t}", "{n}"], extra=(
+            '[x.argumentos.t]\ntipo = "texto"\npatron = "[a-z{}-]+"\ndescripcion = "t"\n'
+            '[x.argumentos.n]\ntipo = "entero"\nminimo = 1\nmaximo = 9\ndescripcion = "n"'))
+        guardia = rh.Guardia(acciones, [], Path("/nada"))
+        self.assertEqual(guardia.preparar("x", {"t": "{n}", "n": 3})[1], ["ls", "{n}", "3"])
+        for malos in ({"t": "ABC", "n": 3}, {"t": "-a", "n": 3}, {"t": "a\n", "n": 3},
+                      {"t": "a", "n": 10}, {"t": "a", "n": True}, {"t": "a", "n": "3"}):
+            with self.assertRaises(rh.Rechazo, msg=malos):
+                guardia.preparar("x", malos)
+
+
+class ConexionFalsa:
+    def __init__(self, estado=200, error=None, demora=0):
+        self.estado, self.error, self.demora = estado, error, demora
+        self.pedidos = []
+
+    def request(self, metodo, ruta, cuerpo, cabeceras):
+        self.pedidos.append((metodo, ruta, cuerpo, cabeceras))
+        time.sleep(self.demora)
+        if self.error:
+            raise self.error
+
+    def getresponse(self):
+        return mock.Mock(status=self.estado, will_close=False, read=lambda _: b"{}")
+
+    def connect(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class Transporte(unittest.TestCase):
+    def test_reusa_la_conexion_y_manda_la_clave_solo_en_la_cabecera(self):
+        conexion = ConexionFalsa()
+        fabrica = mock.Mock(return_value=conexion)
+        transporte = rh.TransporteHTTPS(fabrica)
+        for _ in range(2):
+            self.assertEqual(transporte.enviar({"a": 1}, CLAVE), (200, b"{}"))
+        self.assertEqual(fabrica.call_count, 1)
+        _, ruta, cuerpo, cabeceras = conexion.pedidos[0]
+        self.assertEqual(cabeceras["x-goog-api-key"], CLAVE)
+        self.assertNotIn(CLAVE, ruta + str(cuerpo))
+        self.assertTrue(ruta.endswith("/gemini-3.5-flash-lite:generateContent"))
+
+    def test_reconecta_si_el_servidor_cerro_la_conexion(self):
+        vieja, nueva = ConexionFalsa(), ConexionFalsa()
+        transporte = rh.TransporteHTTPS(mock.Mock(side_effect=[vieja, nueva]))
+        transporte.enviar({}, CLAVE)
+        vieja.error = ConnectionResetError()
+        self.assertEqual(transporte.enviar({}, CLAVE)[0], 200)
+        self.assertEqual(len(nueva.pedidos), 1)
+
+    def test_no_reintenta_con_una_conexion_nueva(self):
+        fabrica = mock.Mock(return_value=ConexionFalsa(error=ConnectionResetError()))
+        with self.assertRaises(OSError):
+            rh.TransporteHTTPS(fabrica).enviar({}, CLAVE)
+        self.assertEqual(fabrica.call_count, 1)
+
+    def test_corta_al_llegar_al_limite(self):
+        transporte = rh.TransporteHTTPS(lambda: ConexionFalsa(demora=0.3), limite=0.02)
+        with self.assertRaises(TimeoutError):
+            transporte.enviar({}, CLAVE)
+
+
+class Ejecutor(unittest.TestCase):
+    """Con subprocess reemplazado: no se corre ningún comando."""
+
+    def test_corre_sin_shell_e_informa_el_error(self):
+        with mock.patch.object(rh.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            rh.ejecutar(["programa", "a; b"])
+            self.assertEqual(popen.call_args.args[0], ["programa", "a; b"])
+            self.assertFalse(popen.call_args.kwargs.get("shell"))
+            popen.return_value.wait.return_value = 3
+            with self.assertRaisesRegex(rh.Fallo, "código 3"):
+                rh.ejecutar(["programa"])
+            popen.side_effect = FileNotFoundError
+            with self.assertRaisesRegex(rh.Fallo, "no está instalado"):
+                rh.ejecutar(["programa"])
+
+
+if __name__ == "__main__":
+    unittest.main()

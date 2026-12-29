@@ -1,0 +1,79 @@
+# Lista de acciones del asistente: solo se ejecuta lo que está acá.
+# Después de editarla: systemctl --user restart rh-asistente
+#
+# Cada tabla es una acción:
+#   descripcion   qué hace. La lee Gemini para elegir, conviene ser claro
+#   nivel         "directo" corre enseguida; "confirmar" espera 5 segundos y se puede cancelar
+#   comando       programa y argumentos, cada uno por separado. No pasa por un shell:
+#                 no hay |, >, && ni $VARIABLE. {nombre} se reemplaza por ese argumento
+#   comando_segun en lugar de comando: uno distinto por cada opción de un argumento
+#   comando_con   el que se usa si llega ese argumento opcional
+#
+# Tipos de argumento:
+#   opcion     uno de la lista "opciones"
+#   entero     número entre "minimo" y "maximo"
+#   texto      tiene que cumplir entero el "patron" (expresión regular)
+#   url        dirección http:// o https://
+#   app        app instalada; {nombre} queda como la ruta de su .desktop
+#   navegador  igual que app, pero solo navegadores web
+#   archivo    archivo de la carpeta personal, buscado por nombre
+#
+# Si algún comando contiene sudo, pkexec, doas o su, el servicio no arranca.
+
+[brillo]
+descripcion = "Sube o baja el brillo de la pantalla."
+nivel = "directo"
+[brillo.argumentos.direccion]
+tipo = "opcion"
+opciones = ["subir", "bajar"]
+descripcion = "Si hay que subir o bajar el brillo."
+[brillo.comando_segun.direccion]
+subir = ["brightnessctl", "--quiet", "set", "+10%"]
+bajar = ["brightnessctl", "--quiet", "set", "10%-"]
+
+[volumen]
+descripcion = "Sube o baja el volumen del sonido, o lo silencia. Silenciar otra vez devuelve el sonido."
+nivel = "directo"
+[volumen.argumentos.direccion]
+tipo = "opcion"
+opciones = ["subir", "bajar", "silenciar"]
+descripcion = "Qué hacer con el volumen."
+[volumen.comando_segun.direccion]
+subir = ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]
+bajar = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]
+silenciar = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]
+
+[abrir_app]
+descripcion = "Abre una aplicación instalada. Para abrir una página web usar abrir_web."
+nivel = "directo"
+comando = ["gio", "launch", "{nombre}"]
+[abrir_app.argumentos.nombre]
+tipo = "app"
+descripcion = "Nombre de la aplicación, sin artículos. Ejemplo: Firefox."
+
+[abrir_web]
+descripcion = "Abre una página web. Si la orden nombra un navegador y una página (\"abrí Firefox y poné YouTube\"), hacer una sola llamada con el navegador en su argumento, sin abrir_app."
+nivel = "directo"
+comando = ["gio", "open", "{url}"]
+[abrir_web.argumentos.url]
+tipo = "url"
+descripcion = "Dirección completa, con https://. Ejemplo: https://www.youtube.com"
+[abrir_web.argumentos.navegador]
+tipo = "navegador"
+opcional = true
+descripcion = "Navegador que nombra la orden, por ejemplo Firefox. Es obligatorio si nombra uno; si no, omitirlo."
+[abrir_web.comando_con]
+navegador = ["gio", "launch", "{navegador}", "{url}"]
+
+[abrir_archivo]
+descripcion = "Busca un archivo por nombre en la carpeta personal y lo abre."
+nivel = "directo"
+comando = ["gio", "open", "{nombre}"]
+[abrir_archivo.argumentos.nombre]
+tipo = "archivo"
+descripcion = "Nombre del archivo o parte del nombre, tal como se dijo. Ejemplo: factura."
+
+[suspender]
+descripcion = "Suspende la computadora (dormir)."
+nivel = "confirmar"
+comando = ["systemctl", "suspend"]

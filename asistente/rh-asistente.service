@@ -1,0 +1,17 @@
+[Unit]
+Description=Asistente de voz y texto del escritorio
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/rh-asistente servir
+Restart=on-failure
+RestartSec=2
+# Código 2: configuración mala. Reintentar no la arregla.
+RestartPreventExitStatus=2
+# Las apps que abre siguen vivas aunque el servicio se reinicie o una se quede sin memoria.
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=graphical-session.target

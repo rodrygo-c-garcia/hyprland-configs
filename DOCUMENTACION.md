@@ -61,6 +61,7 @@ hyprctl reload && hyprctl configerrors   # sin errores = OK
 | `frases.txt` | Frases que aparecen al abrir la terminal | Sí |
 | `hyde-scripts/` | Copia de `~/.config/hyde/scripts/`: corrige el botón Logout | Sí, y volver a instalar |
 | `rofi-adaptativo/` | Copia del script y el timer que ordenan rofi por uso reciente | Sí, y volver a instalar |
+| `asistente/` | Asistente que ejecuta acciones pedidas por texto | Sí, y volver a instalar |
 | `shaders/` | Filtros de pantalla que ofrece HyDE | Solo agregar propios (`rh-*`) |
 | `themes/colors.conf` | Paleta del wallpaper, la usa hyprlock | No, se regenera |
 | `.atl/`, `.engram`, `.pi/`, `odd/` | Datos de los agentes de código | No es de Hyprland |
@@ -409,6 +410,58 @@ systemctl --user enable --now rh-rofi-decay.timer
 - **Ver cuándo corre:** `systemctl --user list-timers rh-rofi-decay.timer`.
 - **Cambiar la frecuencia:** `OnCalendar` en el timer (`daily`, `weekly`, `monthly`).
 - **Desactivarlo:** `systemctl --user disable --now rh-rofi-decay.timer`.
+
+### Asistente de voz y texto
+
+`rh-asistente` recibe un pedido escrito ("bajá el brillo", "abrí Firefox y poné YouTube"), le pregunta a Gemini qué acciones corresponden y las ejecuta. Solo puede hacer lo que está en una lista: brillo, volumen, abrir una app, una web o un archivo, y suspender. Por ahora funciona por texto. Necesita internet.
+
+HyDE no conoce estos archivos, así que no los toca al actualizar.
+
+**Instalarlo**, o después de editar algo en `asistente/`:
+
+1. Guardar la clave de Gemini en `~/.config/rh-asistente/clave`, en una sola línea, y protegerla con `chmod 600 ~/.config/rh-asistente/clave`.
+2. Correr `~/.config/hypr/asistente/instalar.sh`. Si ya hay una lista de acciones instalada, la conserva; con `--forzar` la reemplaza por la del repo.
+
+**Usarlo:**
+
+```bash
+rh-asistente pedir "bajá el brillo"
+rh-asistente pedir --simular "suspendete"   # muestra lo que haría, sin hacerlo
+rh-asistente cancelar                       # cancela la orden en curso
+rh-asistente estado
+rh-asistente eventos                        # cambios de estado, un JSON por línea
+```
+
+- Suspender espera 5 segundos. Se cancela con `rh-asistente cancelar` o con `Ctrl + C` en la terminal donde se pidió.
+- Si hay varios archivos o apps con ese nombre, no abre ninguno y los muestra. Repetir la orden con el nombre completo.
+- `pedir` termina con código 0 solo si se hizo todo. Si no entendió, si hay que elegir o si se canceló, termina con 1.
+
+**Agregar una acción.** Editar `~/.config/rh-asistente/acciones.toml` y copiar el cambio a `asistente/acciones.toml`, para que quede en el repo. Los tipos de argumento están explicados al principio del archivo. Ejemplo:
+
+```toml
+[bloquear]
+descripcion = "Bloquea la pantalla."
+nivel = "directo"
+comando = ["loginctl", "lock-session"]
+```
+
+Después, `systemctl --user restart rh-asistente` y probar con `--simular`. Si la lista tiene un error, el servicio no arranca y dice cuál es en `journalctl --user -u rh-asistente`.
+
+**Reglas de seguridad:**
+
+- Solo corre lo que está en la lista, y revisa cada argumento antes. Lo demás se rechaza y se informa.
+- Los comandos no pasan por un shell: no sirven `|`, `>`, `&&` ni variables.
+- Si la lista tiene `sudo`, `pkexec`, `doas` o `su`, el servicio no arranca. Tampoco acepta `bash`, `sh` ni otros shells.
+- Las acciones con `nivel = "confirmar"` esperan 5 segundos antes de correr.
+- Sin red, si Gemini tarda más de 10 segundos o si da un error, avisa y no hace nada.
+
+**Dónde queda cada cosa:**
+
+- **Clave:** `~/.config/rh-asistente/clave`. Nunca va al repo, que es público, ni aparece en los mensajes o el historial.
+- **Historial:** `~/.local/state/rh-asistente/historial.jsonl`. Guarda cada pedido, lo que se hizo y cuánto tardó. Se puede borrar.
+- **Lo que sale de la PC:** el texto del pedido y la descripción de las acciones, que van a Gemini. La búsqueda de apps y archivos se hace acá.
+
+**Desactivarlo:** `systemctl --user disable --now rh-asistente`.
 
 ## Problemas comunes
 

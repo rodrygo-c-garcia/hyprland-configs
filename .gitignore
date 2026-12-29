@@ -20,6 +20,8 @@
 !/logos/
 !/hyde-scripts/
 !/rofi-adaptativo/
+!/asistente/
+__pycache__/
 !/frases.txt
 
 # Layouts de bloqueo propios: usar el prefijo rh-

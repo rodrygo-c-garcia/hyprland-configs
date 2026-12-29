@@ -24,6 +24,9 @@ ver rofi-adaptativo 'cmp $r/rofi-adaptativo/rh-rofi-decay ~/.local/bin/rh-rofi-d
   cmp $r/rofi-adaptativo/rh-rofi-decay.service ~/.config/systemd/user/rh-rofi-decay.service &&
   cmp $r/rofi-adaptativo/rh-rofi-decay.timer ~/.config/systemd/user/rh-rofi-decay.timer &&
   systemctl --user is-active rh-rofi-decay.timer'
+ver asistente 'cmp $r/asistente/rh-asistente ~/.local/bin/rh-asistente &&
+  test -s ~/.config/rh-asistente/clave && test -s ~/.config/rh-asistente/acciones.toml &&
+  systemctl --user is-active rh-asistente.service'
 ver boton-logout 'cmp $r/hyde-scripts/uwsm ~/.config/hyde/scripts/uwsm && test -x ~/.config/hyde/scripts/uwsm'
 ver pantalla-de-bloqueo 'grep "LAYOUT_PATH=.*rh-sf-pro" $r/hyprlock.conf'
 ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && grep hypr/frases.txt ~/.config/fastfetch/config.jsonc'
@@ -32,6 +35,14 @@ ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && g
 ## Cambios
 
 Lo más nuevo va arriba.
+
+### 2026-12-29 · `asistente`: órdenes por texto con IA
+
+- **Por qué:** pedirle acciones a la compu con palabras ("bajá el brillo", "abrí Firefox y poné YouTube") en lugar de buscar el atajo o el menú.
+- **Qué hace:** el servicio `rh-asistente` le manda la orden a Gemini, que elige acciones de una lista propia (`acciones.toml`). Solo corre lo que está en esa lista, sin `sudo`. Suspender espera 5 segundos y se puede cancelar.
+- **Con HyDE:** no modifica nada suyo. Son archivos `rh-*` que su instalador no conoce.
+- **Aplicar:** guardar una clave de la API de Gemini en `~/.config/rh-asistente/clave` (no está en el repo) y correr `~/.config/hypr/asistente/instalar.sh`.
+- **Más detalle:** "Asistente de voz y texto", en `DOCUMENTACION.md`.
 
 ### 2026-12-29 · Monitor externo a 75 Hz y workspaces fijos
 
