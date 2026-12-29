@@ -59,6 +59,7 @@ hyprctl reload && hyprctl configerrors   # sin errores = OK
 | `mis-temas.lst` | Temas de HyDE que se conservan | Sí |
 | `logos/` | Imágenes que aparecen al abrir la terminal | Sí |
 | `frases.txt` | Frases que aparecen al abrir la terminal | Sí |
+| `hyde-scripts/` | Copia de `~/.config/hyde/scripts/`: corrige el botón Logout | Sí, y volver a instalar |
 | `rofi-adaptativo/` | Copia del script y el timer que ordenan rofi por uso reciente | Sí, y volver a instalar |
 | `shaders/` | Filtros de pantalla que ofrece HyDE | Solo agregar propios (`rh-*`) |
 | `themes/colors.conf` | Paleta del wallpaper, la usa hyprlock | No, se regenera |
@@ -396,7 +397,7 @@ HyDE no conoce estos archivos, así que no los toca al actualizar. Para instalar
 
 ```bash
 cd ~/.config/hypr/rofi-adaptativo
-install -m755 rh-rofi-decay ~/.local/bin/
+install -Dm755 -t ~/.local/bin/ rh-rofi-decay
 install -Dm644 -t ~/.config/systemd/user/ rh-rofi-decay.service rh-rofi-decay.timer
 systemctl --user daemon-reload
 systemctl --user enable --now rh-rofi-decay.timer

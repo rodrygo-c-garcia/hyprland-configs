@@ -4,6 +4,8 @@
 
 Neovim y tmux para NestJS, Angular y Java, con la base de [Gentleman.Dots](https://github.com/Gentleman-Programming/Gentleman.Dots). HyDE sigue a cargo de kitty y zsh.
 
+> **En otra PC:** este repo trae solo la guía. La configuración de Neovim y tmux y el comando `rh-dev` no están versionados acá; hay que copiarlos de la PC original.
+
 **No correr el instalador `gentleman-dots`.** Reemplaza `kitty.conf`, cambia la consola predeterminada y actualiza todo el sistema. El programa sirve para el entrenador de Vim (*Vim Mastery Trainer*).
 
 ## Empezar
