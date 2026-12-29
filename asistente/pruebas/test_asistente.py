@@ -87,7 +87,13 @@ class Base(unittest.TestCase):
         self.gemini = GeminiFalso()
         self.corridos = []
         self.esperas = []
-        self.fallar = set()
+        self.fallar = {}
+        pantalla = self.raiz / "backlight" / "panel"
+        pantalla.mkdir(parents=True)
+        (pantalla / "max_brightness").write_text("255\n")
+        brillo = mock.patch.object(rh, "CARPETA_BRILLO", self.raiz / "backlight", create=True)
+        brillo.start()
+        self.addCleanup(brillo.stop)
 
         entorno = mock.patch.dict(os.environ, {"RH_ASISTENTE_SOCKET": str(self.rutas.socket)})
         entorno.start()
@@ -100,7 +106,7 @@ class Base(unittest.TestCase):
     def ejecutar(self, argv):
         self.corridos.append(argv)
         if argv[0] in self.fallar:
-            raise rh.Fallo("terminó con error 1")
+            raise rh.Fallo(self.fallar[argv[0]])
 
     def esperar(self, evento, segundos):
         """Reloj falso: anota la espera y no demora."""
@@ -142,7 +148,21 @@ class Ordenes(Base):
         codigo, salida, errores = self.pedir(llamada("brillo", direccion="bajar"))
         self.assertEqual((codigo, errores), (0, ""))
         self.assertEqual(salida, "brillo (direccion: bajar): hecho\n")
-        self.assertEqual(self.corridos, [["brightnessctl", "--quiet", "set", "10%-"]])
+        self.assertEqual(self.corridos, [["brightnessctl", "--quiet", "--min-value=13", "set", "10%-"]])
+
+    def test_minimo_de_brillo_segun_la_pantalla(self):
+        for maximo, minimo in (("65535", 3277), ("7", 1)):
+            self.corridos.clear()
+            (self.raiz / "backlight/panel/max_brightness").write_text(maximo)
+            self.assertEqual(self.pedir(llamada("brillo", direccion="bajar"))[0], 0)
+            self.assertIn(f"--min-value={minimo}", self.corridos[0])
+
+    def test_sin_pantalla_regulable_no_baja_el_brillo(self):
+        (self.raiz / "backlight/panel/max_brightness").unlink()
+        codigo, salida, _ = self.pedir(llamada("brillo", direccion="bajar"))
+        self.assertEqual(codigo, 1)
+        self.assertIn("no encontré una pantalla", salida)
+        self.assertEqual(self.corridos, [])
 
     def test_acciones_de_volumen(self):
         for direccion, final in (("subir", "5%+"), ("bajar", "5%-"), ("silenciar", "toggle")):
@@ -191,9 +211,17 @@ class Ordenes(Base):
         self.assertEqual(self.corridos, [])
 
     def test_comando_que_falla_se_informa(self):
-        self.fallar.add("wpctl")
+        self.fallar["wpctl"] = "terminó con error 1"
         codigo, salida, _ = self.pedir(llamada("volumen", direccion="subir"))
         self.assertEqual((codigo, salida), (1, "volumen (direccion: subir): falló, terminó con error 1\n"))
+
+    def test_suspender_rechazado_por_el_sistema_no_figura_como_hecho(self):
+        self.fallar["systemctl"] = "systemctl terminó con código 1: Operation inhibited"
+        codigo, salida, _ = self.pedir(llamada("suspender"))
+        self.assertEqual(codigo, 1)
+        self.assertIn("suspender: falló, systemctl terminó con código 1: Operation inhibited", salida)
+        self.assertNotIn("hecho", salida)
+        self.assertEqual(self.historial()[0]["llamadas"][0]["estado"], "fallo")
 
     def test_simular_no_ejecuta(self):
         codigo, salida, _ = self.pedir(
@@ -330,6 +358,68 @@ class Abrir(Base):
         self.assertEqual(self.pedir(llamada("abrir_archivo", nombre="atajo.txt"))[0], 0)
         self.assertEqual(self.corridos, [["gio", "open", str(self.casa / "atajo.txt")]])
 
+    def test_busqueda_cortada_no_abre_el_unico_resultado(self):
+        (self.casa / "docs").mkdir()
+        archivo = self.casa / "docs" / "factura.pdf"
+        archivo.touch()
+        with mock.patch.object(rh, "buscar_archivos", return_value=([str(archivo)], True)):
+            codigo, salida, _ = self.pedir(llamada("abrir_archivo", nombre="factura"))
+        self.assertEqual(codigo, 1)
+        self.assertIn("la búsqueda no terminó", salida)
+        self.assertIn("~/docs/factura.pdf", salida)
+        self.assertEqual(self.corridos, [])
+
+    def test_ruta_completa_se_abre_sin_buscar(self):
+        (self.casa / "docs").mkdir()
+        (self.casa / ".oculta").mkdir()
+        archivo = self.casa / "docs" / "factura.pdf"
+        archivo.touch()
+        (self.casa / ".oculta" / "x.pdf").touch()
+        (self.raiz / "afuera.pdf").touch()
+        with mock.patch.object(rh, "LIMITE_BUSQUEDA", -1, create=True):  # la búsqueda no llega a mirar nada
+            self.assertEqual(self.pedir(llamada("abrir_archivo", nombre="~/docs/factura.pdf"))[0], 0)
+            self.assertEqual(self.corridos, [["gio", "open", str(archivo)]])
+            for nombre in ("~/.oculta/x.pdf", "~/../afuera.pdf", "~/docs"):
+                self.assertEqual(self.pedir(llamada("abrir_archivo", nombre=nombre))[0], 1, nombre)
+        self.assertEqual(len(self.corridos), 1)
+
+    def test_carpeta_colgada_no_traba_el_servicio(self):
+        colgada = self.casa / "red"
+        colgada.mkdir()
+        (self.casa / "factura.pdf").touch()
+        soltar = threading.Event()
+        self.addCleanup(soltar.set)
+        real = os.scandir
+
+        def scandir(ruta="."):
+            if str(ruta) == str(colgada):
+                soltar.wait(5)
+            return real(ruta)
+        inicio = time.monotonic()
+        with (mock.patch("os.scandir", scandir),
+              mock.patch.object(rh, "LIMITE_BUSQUEDA", 0.1, create=True)):
+            for nombre, mensaje in (("factura", "la búsqueda no terminó"), ("nada", "en el tiempo de búsqueda")):
+                codigo, salida, _ = self.pedir(llamada("abrir_archivo", nombre=nombre))
+                self.assertEqual(codigo, 1)
+                self.assertIn(mensaje, salida)
+            self.assertEqual(self.corridos, [])
+            self.assertEqual(self.pedir(llamada("volumen", direccion="subir"))[0], 0)
+        self.assertLess(time.monotonic() - inicio, 4)
+
+    def test_no_entra_en_otros_discos(self):
+        otro = self.casa / "disco"
+        otro.mkdir()
+        (otro / "factura.pdf").touch()
+        real = os.stat
+
+        def stat(ruta, *a, **k):
+            if str(ruta) == str(otro):
+                return mock.Mock(st_dev=-1)
+            return real(ruta, *a, **k)
+        with mock.patch("os.stat", stat):
+            self.assertEqual(rh.buscar_archivos("factura", self.casa), ([], False))
+        self.assertEqual(len(rh.buscar_archivos("factura", self.casa)[0]), 1)
+
     def test_nombres_comunes_no_se_confunden_con_programas(self):
         archivo = self.casa / "su factura.pdf"
         archivo.touch()
@@ -372,6 +462,29 @@ class Confirmar(Base):
         seguir.set()
         hilo.join(5)
         self.assertEqual([a["estado"] for a in respuesta[-1]["acciones"]], ["cancelado", "cancelado"])
+        self.assertEqual(self.corridos, [])
+
+    def test_ctrl_c_en_la_cuenta_cancela_esa_orden(self):
+        self.pedir(texto="otra")  # para que el número de orden no sea el primero
+        self.servicio._esperar = lambda evento, _: evento.wait(5)
+        self.gemini.partes = [llamada("suspender")]
+        pedidos, real = [], rh.hablar
+
+        def hablar(ruta, pedido):
+            pedidos.append(pedido)
+            for respuesta in real(ruta, pedido):
+                yield respuesta
+                if respuesta["tipo"] == "aviso":
+                    raise KeyboardInterrupt
+        with mock.patch.object(rh, "hablar", hablar):
+            codigo, salida, errores = self.cliente("pedir", "suspendete")
+        self.assertEqual((codigo, errores), (130, ""))
+        self.assertEqual(pedidos[1:], [{"orden": "cancelar", "id": 2}])
+        self.assertTrue(salida.endswith("Orden cancelada.\n"))
+        limite = time.monotonic() + 5
+        while len(self.historial()) < 2 and time.monotonic() < limite:
+            time.sleep(0.005)
+        self.assertEqual(self.historial()[1]["llamadas"][0]["estado"], "cancelado")
         self.assertEqual(self.corridos, [])
 
     def test_cancelar_despues_de_ejecutar_dice_la_verdad(self):
@@ -622,7 +735,7 @@ class ListaDeAcciones(unittest.TestCase):
             ruta = Path(carpeta)
             (ruta / "a.toml").write_text('[x]\ndescripcion="x"\nnivel="directo"\ncomando=["sudo","ls"]')
             entorno = {"RH_ASISTENTE_SOCKET": str(ruta / "s"), "RH_ASISTENTE_ESTADO": str(ruta),
-                       "RH_ASISTENTE_ACCIONES": str(ruta / "a.toml")}
+                       "RH_ASISTENTE_ACCIONES": str(ruta / "a.toml"), "HOME": carpeta}
             errores = io.StringIO()
             # Si la lista mala pasara, la prueba falla en vez de quedar escuchando.
             with (mock.patch.dict(os.environ, entorno), contextlib.redirect_stderr(errores),
@@ -630,6 +743,23 @@ class ListaDeAcciones(unittest.TestCase):
                 self.assertEqual(rh.main(["servir"]), 2)
             self.assertIn("administrador", errores.getvalue())
             self.assertFalse((ruta / "s").exists())
+
+    def test_servir_no_arranca_si_otros_pueden_leer_la_clave(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta)
+            clave = ruta / ".config/rh-asistente/clave"
+            clave.parent.mkdir(parents=True)
+            clave.write_text(CLAVE)
+            entorno = {"RH_ASISTENTE_SOCKET": str(ruta / "s"), "RH_ASISTENTE_ESTADO": str(ruta),
+                       "RH_ASISTENTE_ACCIONES": str(CARPETA / "acciones.toml"), "HOME": carpeta}
+            for modo in (0o640, 0o604):
+                clave.chmod(modo)
+                errores = io.StringIO()
+                with (mock.patch.dict(os.environ, entorno), contextlib.redirect_stderr(errores),
+                      mock.patch.object(rh, "Servidor", side_effect=AssertionError)):
+                    self.assertEqual(rh.main(["servir"]), 2)
+                self.assertIn(f"chmod 600 {clave}", errores.getvalue())
+                self.assertNotIn(CLAVE, errores.getvalue())
 
     def test_texto_y_entero(self):
         acciones = self.accion(["ls", "{t}", "{n}"], extra=(
@@ -712,6 +842,15 @@ class Ejecutor(unittest.TestCase):
             popen.side_effect = FileNotFoundError
             with self.assertRaisesRegex(rh.Fallo, "no está instalado"):
                 rh.ejecutar(["programa"])
+
+    def test_el_error_trae_la_primera_linea_del_comando(self):
+        def popen(argv, **opciones):
+            os.write(opciones["stderr"].fileno(), b"\nOperation inhibited by caf\xc3\xa9\nsegunda\n")
+            return mock.Mock(wait=lambda timeout: 1)
+        with mock.patch.object(rh.subprocess, "Popen", popen):
+            with self.assertRaises(rh.Fallo) as caso:
+                rh.ejecutar(["systemctl", "suspend"])
+        self.assertEqual(str(caso.exception), "systemctl terminó con código 1: Operation inhibited by café")
 
 
 if __name__ == "__main__":

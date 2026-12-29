@@ -24,6 +24,7 @@ import socketserver
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -37,11 +38,13 @@ from urllib.parse import urlsplit
 MODELO = "gemini-3.5-flash-lite"
 SERVIDOR = "generativelanguage.googleapis.com"
 LIMITE_RED = 10          # segundos por orden
+LIMITE_BUSQUEDA = 4      # segundos para buscar un archivo
 CUENTA_REGRESIVA = 5     # segundos para cancelar las acciones de nivel "confirmar"
 MAX_LLAMADAS = 5         # acciones por orden
 MAX_TEXTO = 2000
 MAX_RESPUESTA = 1 << 20
 MAX_HISTORIAL = 1 << 20   # bytes; al pasarlo queda la mitad más nueva
+CARPETA_BRILLO = "/sys/class/backlight"
 
 INSTRUCCIONES = (
     "Sos el asistente de un escritorio Linux. Convertí la orden del usuario en llamadas a las "
@@ -69,6 +72,10 @@ class Rechazo(ErrorAsistente):
 
 class Varias(ErrorAsistente):
     """Hay más de un resultado: tiene que elegir el usuario."""
+
+
+class Incompleta(ErrorAsistente):
+    """La búsqueda se cortó: lo que encontró puede no ser lo único."""
 
 
 class Fallo(ErrorAsistente):
@@ -225,7 +232,7 @@ def _revisar_comando(donde, comando, disponibles):
         if programa_prohibido(parte):
             raise ErrorConfig(f"{donde}: no se permite un intérprete de comandos ({parte})")
         for nombre in MARCADOR.findall(parte):
-            if nombre not in disponibles:
+            if nombre not in disponibles and nombre not in DEL_SISTEMA:
                 raise ErrorConfig(f"{donde}: el marcador {{{nombre}}} no corresponde a un argumento que siempre llegue")
     if MARCADOR.search(comando[0]):
         raise ErrorConfig(f"{donde}: el programa no puede salir de un argumento")
@@ -244,6 +251,8 @@ def _revisar_accion(nombre, datos):
 
     argumentos = _tabla(datos.get("argumentos", {}), f"{nombre}.argumentos")
     for argumento, detalle in argumentos.items():
+        if argumento in DEL_SISTEMA:
+            raise ErrorConfig(f"{nombre}.{argumento}: ese nombre está reservado")
         _revisar_argumento(f"{nombre}.{argumento}", detalle)
     siempre = {a for a, d in argumentos.items() if not d.get("opcional")}
 
@@ -371,29 +380,68 @@ def buscar_app(nombre, carpetas, solo_navegadores=False):
     return str(ruta)
 
 
-def buscar_archivos(nombre, casa, segundos=4, maximo=10):
+def ruta_directa(nombre, casa):
+    """El archivo, si lo dicho ya es su ruta dentro de la carpeta personal. Si no, None."""
+    relativa = nombre.removeprefix(f"{casa}/").removeprefix("~/")
+    partes = relativa.split("/")
+    if "/" not in nombre or any(not p or p.startswith(".") or p == "node_modules" for p in partes):
+        return None
+    ruta = os.path.join(casa, relativa)
+    return ruta if os.path.isfile(ruta) and esta_adentro(ruta, casa) else None
+
+
+def esta_adentro(ruta, casa):
+    """Si el archivo real, siguiendo enlaces, está en la carpeta personal."""
+    return os.path.realpath(ruta).startswith(f"{os.path.realpath(casa)}/")
+
+
+def buscar_archivos(nombre, casa, segundos=None, maximo=10):
     """Archivos cuyo nombre contiene lo dicho. Devuelve (rutas, si quedó algo sin mirar).
 
     Recorre primero lo más cercano a la carpeta personal, sin carpetas ocultas ni
-    node_modules, ni enlaces a archivos de afuera. Si alguno se llama exactamente así, los demás no cuentan.
+    node_modules, ni otros discos, ni enlaces a archivos de afuera. Si alguno se llama
+    exactamente así, los demás no cuentan.
     """
+    segundos = LIMITE_BUSQUEDA if segundos is None else segundos
+    limite = time.monotonic() + segundos
+    exactos, parecidos = [], []
+    termino = queue.SimpleQueue()
+
+    def trabajo():
+        try:
+            directa = ruta_directa(nombre, casa)
+            if directa:
+                exactos.append(directa)
+                termino.put(False)
+            else:
+                termino.put(_recorrer(nombre, casa, limite, maximo, exactos, parecidos))
+        except Exception as error:
+            avisar_error(f"falló la búsqueda de archivos ({type(error).__name__})")
+            termino.put(True)
+    # En otro hilo: una carpeta de red caída puede no responder nunca, y ahí el límite
+    # de adentro no alcanza. Ese hilo queda esperando solo y el servicio sigue.
+    threading.Thread(target=trabajo, daemon=True).start()
+    try:
+        cortada = termino.get(timeout=max(segundos, 0) + 0.5)
+    except queue.Empty:
+        cortada = True
+    hallados = list(exactos) or list(parecidos)
+    return hallados[:maximo], cortada or len(hallados) > maximo
+
+
+def _recorrer(nombre, casa, limite, maximo, exactos, parecidos):
+    """Llena las dos listas. Devuelve True si cortó antes de mirar todo."""
     dicho = normalizar(nombre.removeprefix(f"{casa}/").removeprefix("~/"))
     dichas = palabras(nombre)
     if not dichas:
-        return [], False
-    limite = time.monotonic() + segundos
-    raiz = os.path.realpath(casa)
-
-    def adentro(ruta):
-        return os.path.realpath(ruta).startswith(f"{raiz}/")
-    exactos, parecidos, cortada = [], [], False
+        return False
+    disco = os.stat(casa).st_dev
     pendientes = deque([str(casa)])
     while pendientes:
         # Con nombre completo se sigue mirando: el exacto puede aparecer más adentro.
         if (time.monotonic() > limite or len(exactos) >= maximo
                 or (len(parecidos) >= maximo and "." not in dicho)):
-            cortada = True
-            break
+            return True
         try:
             entradas = sorted(os.scandir(pendientes.popleft()), key=lambda e: e.name)
         except OSError:
@@ -403,7 +451,8 @@ def buscar_archivos(nombre, casa, segundos=4, maximo=10):
                 continue
             try:
                 if entrada.is_dir(follow_symlinks=False):
-                    pendientes.append(entrada.path)
+                    if os.stat(entrada.path).st_dev == disco:
+                        pendientes.append(entrada.path)
                     continue
                 if not entrada.is_file():
                     continue
@@ -417,10 +466,26 @@ def buscar_archivos(nombre, casa, segundos=4, maximo=10):
                 grupo = parecidos
             else:
                 continue
-            if adentro(entrada.path):
+            if esta_adentro(entrada.path, casa):
                 grupo.append(entrada.path)
-    hallados = exactos or parecidos
-    return hallados[:maximo], cortada or len(hallados) > maximo
+    return False
+
+
+def minimo_brillo():
+    """5% del brillo máximo, en las unidades de la pantalla: brightnessctl no acepta
+    un porcentaje en --min-value (lee "5%" como 5)."""
+    with contextlib.suppress(OSError, ValueError):
+        # La misma que elige brightnessctl: la primera que devuelve el sistema.
+        with os.scandir(CARPETA_BRILLO) as pantallas:
+            pantalla = next(pantallas, None)
+        if pantalla:
+            maximo = int(Path(pantalla.path, "max_brightness").read_text())
+            return str(max(1, -(-maximo * 5 // 100)))
+    raise Rechazo("no encontré una pantalla con brillo regulable")
+
+
+# Marcadores que resuelve el servicio y no vienen de Gemini.
+DEL_SISTEMA = {"minimo_brillo": minimo_brillo}
 
 
 # --- Guardia -----------------------------------------------------------------
@@ -449,7 +514,9 @@ class Guardia:
                 raise Rechazo(f"falta {argumento}")
             valores[argumento] = self._revisar(argumento, datos, valor)
         # En una sola pasada: lo que trae un valor no se vuelve a reemplazar.
-        argv = [MARCADOR.sub(lambda m: valores[m[1]], parte) for parte in accion.elegir_comando(valores)]
+        comando = accion.elegir_comando(valores)
+        reemplazos = {n: DEL_SISTEMA[n]() for n in DEL_SISTEMA if any(f"{{{n}}}" in p for p in comando)} | valores
+        argv = [MARCADOR.sub(lambda m: reemplazos[m[1]], parte) for parte in comando]
         # La ruta de un archivo hallado puede tener espacios ("su factura.pdf"): no es una frase.
         archivos = {valores[a] for a, d in accion.argumentos.items() if d["tipo"] == "archivo" and a in valores}
         for parte in argv:
@@ -496,17 +563,26 @@ class Guardia:
         if not rutas:
             raise Rechazo(f"no encontré ningún archivo «{nombre}»"
                           + (" en el tiempo de búsqueda" if cortada else ""))
+        candidatos = ", ".join(f"~/{os.path.relpath(r, self.casa)}" for r in rutas)
         if len(rutas) > 1:
-            raise Varias(", ".join(f"~/{os.path.relpath(r, self.casa)}" for r in rutas)
-                         + (" y puede haber más" if cortada else ""))
+            raise Varias(candidatos + (" y puede haber más" if cortada else ""))
+        if cortada:
+            raise Incompleta(candidatos)
         return rutas[0]
 
 
 def ejecutar(argv):
-    """Corre el comando sin shell. Su salida de error queda en el journal del servicio."""
+    """Corre el comando sin shell. Si falla, el error trae la primera línea que haya escrito."""
+    # Un archivo sin nombre y no una tubería: una app abierta lo sigue usando después, y
+    # con una tubería se cerraría al reiniciar el servicio. Se libera al cerrar la app.
+    with tempfile.TemporaryFile(dir="/var/tmp") as errores:
+        return _ejecutar(argv, errores)
+
+
+def _ejecutar(argv, errores):
     try:
-        proceso = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+        proceso = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=errores, start_new_session=True)
     except FileNotFoundError:
         raise Fallo(f"{argv[0]} no está instalado") from None
     except (OSError, ValueError) as error:
@@ -516,7 +592,9 @@ def ejecutar(argv):
     except subprocess.TimeoutExpired:
         return "sigue en marcha"
     if codigo:
-        raise Fallo(f"{argv[0]} terminó con código {codigo} (ver journalctl --user -u rh-asistente)")
+        escrito = os.pread(errores.fileno(), 4096, 0).decode("utf-8", "replace")
+        motivo = next((l.strip() for l in escrito.splitlines() if l.strip()), "")
+        raise Fallo(f"{argv[0]} terminó con código {codigo}" + (f": {motivo}" if motivo else ""))
     return ""
 
 
@@ -662,6 +740,7 @@ class Gemini:
 ESTADOS_ACCION = {
     "hecho": "hecho", "simulado": "simulado", "rechazado": "rechazado", "fallo": "falló",
     "cancelado": "cancelado", "elegir": "hay varios, repetir la orden con uno",
+    "incompleta": "la búsqueda no terminó y no abrí nada, repetir la orden con la ruta si es este",
 }
 
 
@@ -677,7 +756,7 @@ def linea(resultado):
     texto = imprimible(resultado["accion"], 60) + (f" ({argumentos})" if argumentos else "")
     texto += f": {ESTADOS_ACCION[resultado['estado']]}"
     if resultado["detalle"]:
-        separador = ": " if resultado["estado"] == "elegir" else ", "
+        separador = ": " if resultado["estado"] in ("elegir", "incompleta") else ", "
         texto += separador + imprimible(resultado["detalle"], 2000)
     return texto
 
@@ -720,6 +799,7 @@ class Servicio:
         acciones = cargar_acciones(rutas.acciones)
         self._guardia = Guardia(
             acciones, carpetas_de_apps() if carpetas_apps is None else carpetas_apps, casa or Path.home())
+        self._revisar_permisos_de_la_clave()
         self._gemini = Gemini(transporte, acciones)
         self._ejecutor = ejecutor
         self._esperar = esperar or (lambda evento, segundos: evento.wait(segundos))
@@ -783,6 +863,12 @@ class Servicio:
         with open(os.open(nuevo, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as archivo:
             archivo.writelines(lineas[desde:])
         os.replace(nuevo, ruta)
+
+    def _revisar_permisos_de_la_clave(self):
+        ruta = self.rutas.clave
+        with contextlib.suppress(OSError):  # si falta, se avisa al pedir algo
+            if ruta.stat().st_mode & 0o077:
+                raise ErrorConfig(f"Otros usuarios pueden leer la clave de Gemini. Protegerla con: chmod 600 {ruta}")
 
     def _leer_clave(self):
         ruta = self.rutas.clave
@@ -861,6 +947,8 @@ class Servicio:
                 estado, detalle = "rechazado", str(error)
             except Varias as error:
                 estado, detalle = "elegir", str(error)
+            except Incompleta as error:
+                estado, detalle = "incompleta", str(error)
             except Fallo as error:
                 estado, detalle = "fallo", str(error)
             resultados.append(

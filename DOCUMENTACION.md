@@ -419,8 +419,8 @@ HyDE no conoce estos archivos, así que no los toca al actualizar.
 
 **Instalarlo**, o después de editar algo en `asistente/`:
 
-1. Guardar la clave de Gemini en `~/.config/rh-asistente/clave`, en una sola línea, y protegerla con `chmod 600 ~/.config/rh-asistente/clave`.
-2. Correr `~/.config/hypr/asistente/instalar.sh`. Si ya hay una lista de acciones instalada, la conserva; con `--forzar` la reemplaza por la del repo.
+1. Guardar la clave de Gemini en `~/.config/rh-asistente/clave`, en una sola línea, y protegerla con `chmod 600 ~/.config/rh-asistente/clave`. Si otros usuarios pueden leerla, el servicio no arranca.
+2. Correr `~/.config/hypr/asistente/instalar.sh`. Si ya hay una lista de acciones instalada, la conserva; con `--forzar` la reemplaza por la del repo. Al final comprueba que el servicio quedó en marcha; si no, termina con error y dice cómo ver el motivo.
 
 **Usarlo:**
 
@@ -434,6 +434,9 @@ rh-asistente eventos                        # cambios de estado, un JSON por lí
 
 - Suspender espera 5 segundos. Se cancela con `rh-asistente cancelar` o con `Ctrl + C` en la terminal donde se pidió. Cerrar esa terminal **no** cancela: la PC se suspende igual. Para eso está `rh-asistente cancelar`, desde cualquier otra.
 - Si hay varios archivos o apps con ese nombre, no abre ninguno y los muestra. Repetir la orden con el nombre completo.
+- La búsqueda de archivos dura hasta 4 segundos y no entra en carpetas ocultas, `node_modules` ni otros discos (tampoco en subvolúmenes de btrfs). Si no llegó a mirar todo, no abre nada y muestra lo que encontró. Para abrirlo, repetir la orden con la ruta, por ejemplo `~/Documentos/factura.pdf`.
+- Bajar el brillo se detiene en el 5%, para no dejar la pantalla a oscuras.
+- Si el sistema rechaza una acción, por ejemplo suspender mientras algo lo impide, figura como fallida con el motivo.
 - `pedir` termina con código 0 solo si se hizo todo. Si no entendió, si hay que elegir o si se canceló, termina con 1.
 
 **Agregar una acción.** Editar `~/.config/rh-asistente/acciones.toml` y copiar el cambio a `asistente/acciones.toml`, para que quede en el repo. Los tipos de argumento están explicados al principio del archivo. Ejemplo:

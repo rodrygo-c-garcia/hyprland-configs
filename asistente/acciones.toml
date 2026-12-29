@@ -9,6 +9,8 @@
 #   comando_segun en lugar de comando: uno distinto por cada opción de un argumento
 #   comando_con   el que se usa si llega ese argumento opcional
 #
+# {minimo_brillo} lo completa el servicio: es el 5% del brillo máximo de la pantalla.
+#
 # Tipos de argumento:
 #   opcion     uno de la lista "opciones"
 #   entero     número entre "minimo" y "maximo"
@@ -37,7 +39,7 @@ opciones = ["subir", "bajar"]
 descripcion = "Si hay que subir o bajar el brillo."
 [brillo.comando_segun.direccion]
 subir = ["brightnessctl", "--quiet", "set", "+10%"]
-bajar = ["brightnessctl", "--quiet", "set", "10%-"]
+bajar = ["brightnessctl", "--quiet", "--min-value={minimo_brillo}", "set", "10%-"]
 
 [volumen]
 descripcion = "Sube o baja el volumen del sonido, o lo silencia. Silenciar otra vez devuelve el sonido."
