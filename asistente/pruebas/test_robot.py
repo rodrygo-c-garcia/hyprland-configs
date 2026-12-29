@@ -1,0 +1,493 @@
+"""Pruebas del robot: solo la lógica, sin pantalla ni GTK."""
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import queue
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+PROGRAMA = Path(__file__).resolve().parent.parent / "rh-asistente-robot"
+
+
+def cargar_programa():
+    antes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        cargador = importlib.machinery.SourceFileLoader("rh_asistente_robot", str(PROGRAMA))
+        modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader("rh_asistente_robot", cargador))
+        cargador.exec_module(modulo)
+        return modulo
+    finally:
+        sys.dont_write_bytecode = antes
+
+
+robot = cargar_programa()
+
+
+class SinPantalla(unittest.TestCase):
+    def test_la_logica_no_carga_gtk(self):
+        codigo = (
+            "import sys, importlib.machinery as m, importlib.util as u; sys.dont_write_bytecode = True\n"
+            f"c = m.SourceFileLoader('r', {str(PROGRAMA)!r})\n"
+            "c.exec_module(u.module_from_spec(u.spec_from_loader('r', c)))\n"
+            "assert 'gi' not in sys.modules")
+        self.assertEqual(subprocess.run([sys.executable, "-c", codigo], timeout=20).returncode, 0)
+
+
+class Estados(unittest.TestCase):
+    def setUp(self):
+        self.vista = robot.Vista()
+        self.ahora = 100.0
+
+    def llegan(self, *eventos):
+        for estado, datos in eventos:
+            self.vista.evento({"estado": estado, **datos}, self.ahora)
+
+    def ver(self):
+        v = self.vista
+        return v.cara, v.estado, v.corto
+
+    def test_cara_y_texto_de_cada_estado(self):
+        casos = [
+            ("reposo", {}, ("reposo", "En espera", "En espera")),
+            ("escuchando", {}, ("escucha", "Te escucho", "Te escucho")),
+            ("pensando", {"id": 1, "texto": "hola"}, ("piensa", "Pensando", "Pensando")),
+            ("entendido", {"id": 1, "texto": "hola"}, ("piensa", "Entendido", "Entendido")),
+            ("ejecutando", {"id": 1, "accion": "abrir_app"}, ("piensa", "Ejecutando: abrir app", "Ejecutando")),
+            ("confirmando", {"id": 1, "accion": "suspender", "segundos": 5},
+             ("pregunta", "Suspender en 5 segundos", "En 5 segundos")),
+            ("confirmando", {"id": 1, "accion": "suspender", "segundos": 1},
+             ("pregunta", "Suspender en 1 segundo", "En 1 segundo")),
+            ("listo", {"id": 1, "texto": "x: hecho"}, ("bien", "Listo", "Listo")),
+            ("error", {"id": 1, "texto": "No."}, ("falla", "Hubo un problema", "Problema")),
+            ("error", {"id": 1, "texto": "x: cancelado", "cancelada": True}, ("reposo", "Cancelado", "Cancelado")),
+        ]
+        for estado, datos, esperado in casos:
+            self.llegan((estado, datos))
+            self.assertEqual(self.ver(), esperado, estado)
+
+    def test_un_estado_nuevo_del_servicio_no_rompe_nada(self):
+        self.llegan(("otro", {}))
+        self.assertEqual(self.vista.cara, "piensa")
+        self.assertEqual(self.vista.corto, "Trabajando")
+
+    def test_orden_escrita_muestra_pedido_y_resultado(self):
+        self.llegan(("pensando", {"id": 1, "texto": "bajá el brillo"}))
+        self.assertEqual((self.vista.pedido, self.vista.lineas), ("bajá el brillo", []))
+        self.llegan(("ejecutando", {"id": 1, "accion": "brillo"}),
+                    ("listo", {"id": 1, "texto": "brillo: hecho\nvolumen: hecho"}), ("reposo", {}))
+        self.assertEqual(self.vista.pedido, "bajá el brillo")
+        self.assertEqual(self.vista.lineas, ["brillo: hecho", "volumen: hecho"])
+        self.assertEqual(self.vista.cara, "bien")  # el reposo que sigue no lo borra
+        self.assertFalse(self.vista.abierto)
+
+    def test_orden_por_voz_abre_muestra_lo_oido_y_cierra_sola(self):
+        self.llegan(("escuchando", {}))
+        self.assertTrue(self.vista.abierto)
+        self.llegan(("pensando", {"id": 1, "texto": ""}), ("entendido", {"id": 1, "texto": "subí el volumen"}))
+        self.assertEqual(self.vista.pedido, "«subí el volumen»")
+        self.llegan(("listo", {"id": 1, "texto": "volumen: hecho", "oido": "subí el volumen"}), ("reposo", {}))
+        self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO - 0.1, False)
+        self.assertTrue(self.vista.abierto)
+        self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, False)
+        self.assertFalse(self.vista.abierto)
+        self.assertEqual((self.vista.cara, self.vista.lineas, self.vista.pedido), ("reposo", [], ""))
+
+    def test_no_cierra_mientras_se_lo_usa(self):
+        self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
+        self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, True)
+        self.assertTrue(self.vista.abierto)
+        self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO + 1, False)
+        self.assertTrue(self.vista.abierto)  # vuelve a contar desde que se dejó de usar
+        self.vista.tic(self.ahora + 2 * robot.SEGUNDOS_RESULTADO, False)
+        self.assertFalse(self.vista.abierto)
+
+    def test_lo_que_abrio_el_usuario_no_se_cierra_solo(self):
+        self.vista.alternar()
+        self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
+        self.vista.tic(self.ahora + 100, False)
+        self.assertTrue(self.vista.abierto)
+        self.assertEqual(self.vista.lineas, ["x"])
+        self.assertIsNone(self.vista.vence)
+
+    def test_pedido_escrito_desde_un_panel_que_se_abrio_solo_lo_deja_abierto(self):
+        self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
+        self.vista.enviar("otra cosa")
+        self.assertEqual((self.vista.cara, self.vista.pedido, self.vista.lineas), ("piensa", "otra cosa", []))
+        self.llegan(("listo", {"id": 2, "texto": "y"}))
+        self.vista.tic(self.ahora + 100, False)
+        self.assertTrue(self.vista.abierto)
+
+    def test_el_error_queda_hasta_cerrarlo(self):
+        self.llegan(("escuchando", {}), ("pensando", {"id": 1, "texto": ""}),
+                    ("error", {"id": 1, "texto": "No hay conexión con Gemini."}), ("reposo", {}))
+        self.vista.tic(self.ahora + 1000, False)
+        self.assertTrue(self.vista.abierto)
+        self.assertEqual((self.vista.cara, self.vista.lineas), ("falla", ["No hay conexión con Gemini."]))
+        self.vista.cerrar()
+        self.assertEqual((self.vista.cara, self.vista.abierto, self.vista.lineas), ("reposo", False, []))
+
+    def test_microfono_que_falla_abre_el_panel(self):
+        self.llegan(("error", {"texto": "No se pudo grabar."}), ("reposo", {}))
+        self.assertTrue(self.vista.abierto)
+
+    def test_error_de_una_orden_escrita_en_la_terminal_no_abre_el_panel(self):
+        self.llegan(("pensando", {"id": 1, "texto": "hola"}), ("error", {"id": 1, "texto": "No entendí."}))
+        self.assertEqual((self.vista.abierto, self.vista.cara), (False, "falla"))
+        self.vista.alternar()
+        self.assertEqual(self.vista.lineas, ["No entendí."])
+
+    def test_toque_corto_vuelve_a_reposo_y_cierra(self):
+        self.llegan(("escuchando", {}), ("reposo", {}))
+        self.assertEqual((self.vista.abierto, self.vista.cara), (False, "reposo"))
+
+    def test_audio_por_la_terminal_tambien_abre(self):
+        self.llegan(("pensando", {"id": 1, "texto": ""}))
+        self.assertTrue(self.vista.abierto)
+
+    def test_la_cuenta_abre_una_sola_vez_y_se_puede_cancelar(self):
+        self.llegan(("pensando", {"id": 7, "texto": "suspendete"}))
+        self.assertIsNone(self.vista.segundos)
+        self.llegan(("confirmando", {"id": 7, "accion": "suspender", "segundos": 5}))
+        self.assertEqual((self.vista.abierto, self.vista.segundos, self.vista.ident), (True, 5, 7))
+        self.assertEqual(self.vista.escape(), "cancelar")
+        self.assertTrue(self.vista.abierto)
+        self.vista.cerrar()
+        self.llegan(("confirmando", {"id": 7, "accion": "suspender", "segundos": 4}))
+        self.assertEqual((self.vista.abierto, self.vista.segundos), (False, 4))  # no insiste
+        self.assertEqual(self.vista.corto, "En 4 segundos")
+        self.llegan(("ejecutando", {"id": 7, "accion": "suspender"}))
+        self.assertIsNone(self.vista.segundos)
+
+    def test_escape_sin_cuenta_cierra(self):
+        self.vista.alternar()
+        self.assertEqual(self.vista.escape(), "cerrar")
+        self.assertFalse(self.vista.abierto)
+
+    def test_cancelada_se_va_sola(self):
+        self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 5}),
+                    ("error", {"id": 1, "texto": "suspender: cancelado", "cancelada": True}), ("reposo", {}))
+        self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, False)
+        self.assertFalse(self.vista.abierto)
+
+    def test_con_el_panel_cerrado_el_listo_tambien_pasa(self):
+        self.llegan(("pensando", {"id": 1, "texto": "x"}), ("listo", {"id": 1, "texto": "y"}))
+        self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, False)
+        self.assertEqual(self.vista.cara, "reposo")
+
+    def test_una_orden_nueva_frena_el_cierre(self):
+        self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}), ("pensando", {"id": 2, "texto": ""}))
+        self.vista.tic(self.ahora + 100, False)
+        self.assertTrue(self.vista.abierto)
+
+    def test_alternar(self):
+        self.vista.alternar()
+        self.assertEqual((self.vista.abierto, self.vista.estado), (True, "¿En qué te ayudo?"))
+        self.vista.alternar()
+        self.assertFalse(self.vista.abierto)
+
+    def test_alternar_con_el_teclado_primero_enfoca(self):
+        self.assertTrue(self.vista.alternar_con_teclado(enfocado=False))  # abre
+        self.assertTrue(self.vista.alternar_con_teclado(enfocado=False))  # estaba abierto sin foco
+        self.assertTrue(self.vista.abierto)
+        self.assertFalse(self.vista.alternar_con_teclado(enfocado=True))
+        self.assertFalse(self.vista.abierto)
+        self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 5}))
+        self.assertTrue(self.vista.alternar_con_teclado(enfocado=True))
+        self.assertTrue(self.vista.abierto)  # con la cuenta en marcha no la esconde
+
+    def test_enfocar_un_panel_que_se_abrio_solo_lo_deja_abierto(self):
+        self.llegan(("escuchando", {}), ("listo", {"id": 1, "texto": "x"}))
+        self.vista.alternar_con_teclado(enfocado=False)
+        self.vista.tic(self.ahora + 100, False)
+        self.assertTrue(self.vista.abierto)
+
+    def test_sin_servicio(self):
+        self.vista.sin_servicio(robot.SIN_SERVICIO)
+        self.assertEqual(self.ver(), ("falla", "Sin conexión", "Sin conexión"))
+        self.assertEqual(self.vista.lineas, ["El asistente no está en marcha. Sigo intentando."])
+        self.assertFalse(self.vista.abierto)
+        self.vista.alternar()
+        self.vista.cerrar()
+        self.assertEqual(self.vista.cara, "falla")  # cerrar no lo arregla
+        self.llegan(("reposo", {}))
+        self.assertEqual(self.vista.cara, "reposo")
+
+    def test_se_corta_en_medio_de_la_cuenta(self):
+        self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 5}))
+        self.vista.sin_servicio(robot.SIN_SERVICIO)
+        self.assertIsNone(self.vista.segundos)
+        self.assertEqual(self.vista.escape(), "cerrar")
+
+    def test_pedido_que_el_servicio_no_toma(self):
+        self.vista.alternar()
+        self.vista.enviar("x")
+        self.vista.fallo_al_pedir("El pedido tiene que ser un texto.")
+        self.assertEqual((self.vista.cara, self.vista.lineas), ("falla", ["El pedido tiene que ser un texto."]))
+
+    def test_nota_de_cancelar_se_ve_hasta_la_proxima_orden(self):
+        self.llegan(("confirmando", {"id": 1, "accion": "suspender", "segundos": 1}),
+                    ("ejecutando", {"id": 1, "accion": "suspender"}))
+        self.vista.anotar("Ya había empezado.")
+        self.llegan(("listo", {"id": 1, "texto": "suspender: hecho"}))
+        self.assertEqual(self.vista.lineas, ["suspender: hecho", "Ya había empezado."])
+        self.llegan(("pensando", {"id": 2, "texto": "x"}))
+        self.assertEqual(self.vista.lineas, [])
+
+    def test_demo_cubre_todos_los_estados(self):
+        for nombre in robot.DEMOS:
+            vista = robot.vista_de_demo(nombre)
+            self.assertTrue(vista.corto and vista.estado, nombre)
+            self.assertEqual(vista.abierto, nombre != "reposo", nombre)
+
+
+ARTE = robot.ARTE
+
+
+def dcol(**cambios):
+    valores = {"mode": "dark", "pry1": "101419", "txt1": "FFFFFF", "1xa2": "3A506B", "1xa4": "57708F",
+               "1xa7": "9ABBE6", "4xa7": "9AE6DE", **cambios}
+    return "".join(f'dcol_{c}="{v}"\ndcol_{c}_rgba="rgba(1,2,3,\\1)"\n' for c, v in valores.items() if v)
+
+
+class Paleta(unittest.TestCase):
+    def test_contraste(self):
+        self.assertAlmostEqual(robot.contraste("#000000", "#ffffff"), 21)
+        self.assertAlmostEqual(robot.contraste("#777777", "#777777"), 1)
+
+    def test_toma_los_colores_del_fondo(self):
+        colores = robot.armar_paleta(dcol())
+        self.assertEqual(
+            {c: colores[c] for c in ("fondo", "texto", "linea", "borde", "acento", "activo")},
+            {"fondo": "#101419", "texto": "#ffffff", "linea": "#3a506b", "borde": "#57708f",
+             "acento": "#9ae6de", "activo": "#9abbe6"})
+
+    def test_paleta_ilegible_o_incompleta_usa_la_del_diseno(self):
+        for texto in ("", "basura", dcol(pry1=""), dcol(txt1="zzzzzz"), dcol(txt1="$(rm)"),
+                      dcol(pry1="777777", txt1="888888"), None):
+            self.assertEqual(robot.armar_paleta(texto), ARTE)
+
+    def test_archivo_que_no_esta(self):
+        self.assertEqual(robot.leer_paleta(Path("/no/existe")), ARTE)
+
+    def test_siempre_se_lee(self):
+        """Fondos claros, oscuros e intermedios, y acentos iguales al fondo."""
+        paletas = [ARTE]
+        for fondo in ("000000", "101419", "4D1625", "C8A5C8", "EDE310", "F4F4F4", "FFFFFF"):
+            for texto in ("FFFFFF", "0B0C0B"):
+                for acento in ("9ABBE6", "4B5C7D", fondo):
+                    paletas.append(robot.armar_paleta(
+                        dcol(pry1=fondo, txt1=texto, **{"1xa7": acento, "4xa7": acento})))
+        for colores in paletas:
+            for color in ("texto", "apagado", "acento", "activo", "ambar", "rojo"):
+                self.assertGreaterEqual(robot.contraste(colores[color], colores["fondo"]), 4.5, (color, colores))
+            for color in ("texto", "apagado"):
+                self.assertGreaterEqual(robot.contraste(colores[color], colores["campo"]), 4.5, (color, colores))
+            for color in ("cara_acento", "cara_activo", "cara_ambar", "cara_rojo"):
+                self.assertGreaterEqual(robot.contraste(colores[color], robot.PANTALLA), 4.5, (color, colores))
+            self.assertGreaterEqual(robot.contraste(colores["ambar"], colores["sobre_ambar"]), 4.5, colores)
+
+    def test_todos_los_valores_son_colores(self):
+        for colores in (ARTE, robot.armar_paleta(dcol())):
+            self.assertEqual(set(colores), set(ARTE))
+            for valor in colores.values():
+                self.assertRegex(valor, r"^#[0-9a-f]{6}$")
+
+
+def monitor(nombre, espacio, foco=False, especial=""):
+    return {"name": nombre, "focused": foco, "activeWorkspace": {"address": espacio, "id": 1, "name": espacio},
+            "specialWorkspace": {"address": especial, "type": "", "name": especial}}
+
+
+def cliente(espacio, completa):
+    return {"workspace": {"address": espacio, "name": espacio}, "fullscreen": completa}
+
+
+class Pantallas(unittest.TestCase):
+    def test_eventos_de_hyprland(self):
+        self.assertEqual(robot.evento_hypr("focusedmon>>HDMI-A-1,2"), ("focusedmon", "HDMI-A-1,2"))
+        self.assertEqual(robot.evento_hypr("activewindow>>a>>b"), ("activewindow", "a>>b"))
+        self.assertEqual(robot.evento_hypr("raro"), ("raro", ""))
+
+    def test_cuales_obligan_a_mirar(self):
+        for linea in ("focusedmon>>eDP-1,1", "fullscreen>>1", "fullscreen>>0", "workspace>>3",
+                      "monitoradded>>X", "monitorremoved>>X", "closewindow>>5", "activespecial>>a,eDP-1"):
+            self.assertTrue(robot.cambia_pantalla(linea), linea)
+        for linea in ("activewindow>>kitty,x", "windowtitle>>5", "", "fullscreenfalso>>1", "openlayer>>x"):
+            self.assertFalse(robot.cambia_pantalla(linea), linea)
+
+    def test_monitor_con_foco(self):
+        monitores = [monitor("eDP-1", "1"), monitor("HDMI-A-1", "2", foco=True)]
+        self.assertEqual(robot.mirar_pantallas(monitores, []), ("HDMI-A-1", False))
+        self.assertEqual(robot.mirar_pantallas([], []), (None, False))
+
+    def test_pantalla_completa(self):
+        monitores = [monitor("eDP-1", "1"), monitor("HDMI-A-1", "2", foco=True)]
+        for clientes, tapado in (
+                ([cliente("2", 2)], True), ([cliente("2", 3)], True),
+                ([cliente("2", 1)], False),           # maximizada: la barra sigue a la vista
+                ([cliente("1", 2)], False),           # en el otro monitor
+                ([cliente("7", 2), cliente("2", 0)], False)):
+            self.assertEqual(robot.mirar_pantallas(monitores, clientes), ("HDMI-A-1", tapado), clientes)
+        especial = [monitor("eDP-1", "1", foco=True, especial="special:x")]
+        self.assertEqual(robot.mirar_pantallas(especial, [cliente("special:x", 2)]), ("eDP-1", True))
+
+
+class Instancias(unittest.TestCase):
+    def setUp(self):
+        temporal = tempfile.TemporaryDirectory(prefix="rh-robot-")
+        self.addCleanup(temporal.cleanup)
+        self.ruta = Path(temporal.name) / "robot.sock"
+        self.llamadas = []
+
+    def tomar(self):
+        instancia = robot.Instancia(self.ruta)
+        self.addCleanup(instancia.soltar)
+        return instancia
+
+    def test_la_segunda_no_entra_y_alternar_llega_a_la_primera(self):
+        primera, segunda = self.tomar(), self.tomar()
+        self.assertTrue(primera.tomar())
+        self.assertFalse(segunda.tomar())
+        primera.atender(lambda: self.llamadas.append("alternar"))
+        self.assertTrue(robot.pedir_alternar(self.ruta))
+        self.assertEqual(self.llamadas, ["alternar"])
+        self.assertEqual(self.ruta.stat().st_mode & 0o777, 0o600)
+
+    def test_alternar_sin_robot(self):
+        self.assertFalse(robot.pedir_alternar(self.ruta))
+        errores = io.StringIO()
+        with mock.patch.dict(os.environ, {"RH_ASISTENTE_ROBOT_SOCKET": str(self.ruta)}), \
+                contextlib.redirect_stderr(errores):
+            self.assertEqual(robot.main(["--alternar"]), 1)
+        self.assertIn("El robot no está en marcha", errores.getvalue())
+
+    def test_segunda_instancia_sale_callada(self):
+        self.assertTrue(self.tomar().tomar())
+        entorno = {**os.environ, "RH_ASISTENTE_ROBOT_SOCKET": str(self.ruta), "WAYLAND_DISPLAY": "no-existe"}
+        salida = subprocess.run([sys.executable, "-B", str(PROGRAMA)], env=entorno, capture_output=True, timeout=20)
+        self.assertEqual((salida.returncode, salida.stdout, salida.stderr), (0, b"", b""))
+
+    def test_socket_abandonado(self):
+        with socket.socket(socket.AF_UNIX) as viejo:
+            viejo.bind(str(self.ruta))
+        self.assertTrue(self.tomar().tomar())
+
+    def test_mensajes_raros_no_hacen_nada(self):
+        primera = self.tomar()
+        primera.tomar()
+        primera.atender(lambda: self.llamadas.append("alternar"))
+        for mensaje in (b"\n", b"hola\n", b"[1]\n", b'{"orden": "otra"}\n', b'{"orden": "alternar", "x": 1}\n'):
+            with robot.conectar(self.ruta, 5) as conexion:
+                conexion.sendall(mensaje)
+                self.assertEqual(json.loads(conexion.makefile().readline()), {"ok": False}, mensaje)
+        self.assertEqual(self.llamadas, [])
+
+
+class Servicio(unittest.TestCase):
+    """Un servicio falso, para ver qué le manda el robot."""
+
+    def setUp(self):
+        temporal = tempfile.TemporaryDirectory(prefix="rh-robot-")
+        self.addCleanup(temporal.cleanup)
+        self.ruta = Path(temporal.name) / "a.sock"
+
+    def servir(self, *respuestas):
+        self.recibido = []
+        servidor = socket.socket(socket.AF_UNIX)
+        self.addCleanup(servidor.close)
+        servidor.bind(str(self.ruta))
+        servidor.listen()
+
+        def atender():
+            conexion, _ = servidor.accept()
+            with conexion, conexion.makefile("rwb") as archivo:
+                self.recibido.append(json.loads(archivo.readline()))
+                for respuesta in respuestas:
+                    archivo.write(json.dumps(respuesta).encode() + b"\n")
+        hilo = threading.Thread(target=atender, daemon=True)
+        hilo.start()
+        self.addCleanup(hilo.join, 5)
+
+    def test_se_suscribe_como_robot(self):
+        self.servir({"estado": "reposo"}, {"estado": "escuchando"})
+        vistos = []
+        self.assertEqual(robot.Suscripcion(self.ruta).seguir(vistos.append), robot.SIN_SERVICIO)
+        self.assertEqual(self.recibido, [{"orden": "eventos", "cliente": "robot"}])
+        self.assertEqual(vistos, [{"estado": "reposo"}, {"estado": "escuchando"}])
+
+    def test_servicio_apagado_o_de_otra_version(self):
+        self.assertEqual(robot.Suscripcion(self.ruta).seguir(self.fail), robot.SIN_SERVICIO)
+        self.servir({"tipo": "resultado", "ok": False, "error": True, "texto": "Pedido mal formado."})
+        self.assertIn("instalar.sh", robot.Suscripcion(self.ruta).seguir(self.fail))
+
+    def test_avisa_cuando_lo_tapan_y_cuando_vuelve(self):
+        suscripcion = robot.Suscripcion(self.ruta)
+        suscripcion.mostrar(False)  # tapado desde antes de conectarse
+        for vuelta in range(2):     # y al reconectarse lo repite
+            servidor = socket.socket(socket.AF_UNIX)
+            self.addCleanup(servidor.close)
+            self.ruta.unlink(missing_ok=True)
+            servidor.bind(str(self.ruta))
+            servidor.listen()
+            vistos = queue.Queue()
+            hilo = threading.Thread(target=suscripcion.seguir, args=(vistos.put,), daemon=True)
+            hilo.start()
+            conexion, _ = servidor.accept()
+            conexion.settimeout(5)
+            with conexion, conexion.makefile("rwb") as archivo:
+                self.assertEqual(json.loads(archivo.readline()), {"orden": "eventos", "cliente": "robot"})
+                archivo.write(b'{"estado": "reposo"}\n')
+                archivo.flush()
+                self.assertEqual(json.loads(archivo.readline()), {"visible": False})
+                vistos.get(timeout=5)
+                suscripcion.mostrar(False)  # sin cambios: no repite
+                suscripcion.mostrar(True)
+                self.assertEqual(json.loads(archivo.readline()), {"visible": True})
+                suscripcion.mostrar(False)
+                self.assertEqual(json.loads(archivo.readline()), {"visible": False})
+            hilo.join(5)
+            self.assertFalse(hilo.is_alive())
+        suscripcion.mostrar(True)  # sin conexión no falla
+
+    def test_pedir(self):
+        self.servir({"tipo": "recibida", "id": 1}, {"tipo": "resultado", "error": True, "ok": False, "texto": "No."})
+        self.assertIsNone(robot.pedir(self.ruta, "hola", False))  # el resultado ya llega por los eventos
+        self.assertEqual(self.recibido, [{"orden": "pedir", "texto": "hola", "simular": False}])
+
+    def test_pedir_que_no_se_toma_devuelve_el_motivo(self):
+        self.assertEqual(robot.pedir(self.ruta, "hola", True), robot.SIN_SERVICIO)
+        self.servir({"tipo": "resultado", "ok": False, "error": True, "texto": "Pedido malo."})
+        self.assertEqual(robot.pedir(self.ruta, "hola", True), "Pedido malo.")
+        self.assertIs(self.recibido[0]["simular"], True)
+
+    def test_cancelar(self):
+        self.servir({"tipo": "resultado", "ok": True, "error": False, "texto": "Orden cancelada."})
+        self.assertIsNone(robot.cancelar(self.ruta, 4))
+        self.assertEqual(self.recibido, [{"orden": "cancelar", "id": 4}])
+
+    def test_cancelar_tarde_devuelve_el_motivo(self):
+        self.servir({"tipo": "resultado", "ok": False, "error": True, "texto": "Ya se había ejecutado."})
+        self.assertEqual(robot.cancelar(self.ruta, 4), "Ya se había ejecutado.")
+
+
+class Ayuda(unittest.TestCase):
+    def test_ayuda(self):
+        salida = io.StringIO()
+        with contextlib.redirect_stdout(salida), self.assertRaises(SystemExit):
+            robot.main(["--help"])
+        for opcion in ("--alternar", "--demo", "--simular"):
+            self.assertTrue(re.search(opcion, salida.getvalue()))
+
+
+if __name__ == "__main__":
+    unittest.main()

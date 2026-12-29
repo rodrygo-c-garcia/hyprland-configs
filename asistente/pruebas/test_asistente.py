@@ -1053,6 +1053,133 @@ class EstadoYEventos(Base):
                          ["reposo", "pensando"] + ["confirmando"] * 5 + ["ejecutando", "listo", "reposo"])
         self.assertEqual([e["segundos"] for e in estados if e["estado"] == "confirmando"], [5, 4, 3, 2, 1])
 
+    def conectar_robot(self, pedido=b'{"orden": "eventos", "cliente": "robot"}\n'):
+        conexion = socket.socket(socket.AF_UNIX)
+        self.addCleanup(conexion.close)
+        conexion.settimeout(5)
+        conexion.connect(str(self.rutas.socket))
+        conexion.sendall(pedido)
+        lineas = conexion.makefile()
+        self.addCleanup(lineas.close)
+        self.assertEqual(json.loads(lineas.readline()), {"estado": "reposo"})
+        return conexion, lineas
+
+    def decir(self, *partes):
+        """Orden hablada; vuelve cuando el servicio terminó, también de notificar."""
+        self.gemini.partes = list(partes)
+        antes = set(threading.enumerate())
+        self.cliente("grabar", "iniciar")
+        nuevos = set(threading.enumerate()) - antes  # el que sigue la grabación hasta el final
+        self.cliente("grabar", "terminar")
+        for hilo in nuevos:
+            hilo.join(5)
+            self.assertFalse(hilo.is_alive())
+
+    def test_con_el_robot_conectado_no_notifica_y_al_irse_vuelve(self):
+        self.arrancar()
+        orden = (escuchado("bajá el brillo"), llamada("brillo", direccion="bajar"))
+        primero, segundo = self.conectar_robot(), self.conectar_robot()
+        self.decir(*orden)
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(len(self.corridos), 1)
+        primero[1].close()
+        primero[0].close()
+        self.decir(*orden)
+        self.assertEqual(self.avisos, [])  # queda el otro
+        segundo[1].close()
+        segundo[0].close()
+        self.decir(*orden)
+        self.assertEqual(self.avisos, [("«bajá el brillo»", "brillo (direccion: bajar): hecho")])
+
+    def test_robot_que_se_fue_sin_eventos_de_por_medio_no_tapa_el_aviso(self):
+        self.arrancar()
+        conexion, lineas = self.conectar_robot()
+        lineas.close()
+        conexion.close()
+        self.servicio._notificar("", "prueba")
+        self.assertEqual(self.avisos, [("Asistente", "prueba")])
+
+    def test_robot_tapado_vuelve_a_notificar_y_a_la_vista_deja(self):
+        self.arrancar()
+        conexion, _ = self.conectar_robot()
+        orden = (escuchado("suspendete"), llamada("suspender"))
+        conexion.sendall(b'{"visible": false}\n')
+        self.decir(*orden)
+        self.assertEqual(self.avisos, [
+            ("«suspendete»", "suspender: en 5 segundos. Para cancelar: rh-asistente cancelar"),
+            ("«suspendete»", "suspender: hecho")])
+        self.avisos.clear()
+        conexion.sendall(b'{"visible": true}\n')
+        self.decir(*orden)
+        self.assertEqual(self.avisos, [])
+        conexion.sendall(b'{"visible": true}\n{"visible": fal')  # a medias: vale lo último completo
+        self.decir(*orden)
+        self.assertEqual(self.avisos, [])
+        conexion.sendall(b'se}\n')
+        self.decir(*orden)
+        self.assertEqual(len(self.avisos), 2)
+
+    def test_con_un_robot_tapado_y_otro_a_la_vista_no_notifica(self):
+        self.arrancar()
+        self.conectar_robot()[0].sendall(b'{"visible": false}\n')
+        self.conectar_robot()
+        self.decir(escuchado("bajá el brillo"), llamada("brillo", direccion="bajar"))
+        self.assertEqual(self.avisos, [])
+
+    def test_mensajes_raros_del_robot_no_cambian_nada(self):
+        self.arrancar()
+        conexion, _ = self.conectar_robot()
+        conexion.sendall(b'hola\n[1]\n\xff\n{"visible": 0}\n{"otra": false}\n')
+        self.decir(escuchado("bajá el brillo"), llamada("brillo", direccion="bajar"))
+        self.assertEqual(self.avisos, [])
+
+    def test_si_lo_tapan_en_medio_de_la_cuenta_avisa_una_vez_con_lo_que_queda(self):
+        esperas = []
+
+        def esperar(evento, segundos):
+            esperas.append(segundos)
+            if len(esperas) == 2:
+                conexion.sendall(b'{"visible": false}\n')
+            return evento.is_set()
+        self.esperar = esperar
+        self.arrancar()
+        conexion, _ = self.conectar_robot()
+        self.decir(escuchado("suspendete"), llamada("suspender"))
+        self.assertEqual(self.avisos, [
+            ("«suspendete»", "suspender: en 3 segundos. Para cancelar: rh-asistente cancelar"),
+            ("«suspendete»", "suspender: hecho")])
+
+    def test_mirar_los_eventos_en_la_terminal_no_apaga_los_avisos(self):
+        self.arrancar()
+        self.conectar_robot(b'{"orden": "eventos"}\n')
+        self.decir(escuchado("bajá el brillo"), llamada("brillo", direccion="bajar"))
+        self.assertEqual(len(self.avisos), 1)
+
+    def test_suscripcion_con_un_cliente_desconocido_se_rechaza(self):
+        self.arrancar()
+        for cliente in ("otro", 1, None, ["robot"]):
+            self.assertEqual(list(rh.hablar(self.rutas.socket, {"orden": "eventos", "cliente": cliente})),
+                             [{"tipo": "resultado", "ok": False, "error": True, "texto": "Pedido mal formado."}])
+
+    def test_el_evento_final_dice_si_se_cancelo(self):
+        llega = True
+
+        def esperar(evento, segundos):
+            if llega:
+                self.servicio.cancelar()
+            return evento.is_set()
+        self.esperar = esperar
+        self.arrancar()
+        self.gemini.partes = [llamada("suspender")]
+        for llega, cancelada in ((True, True), (False, None)):
+            cola = self.servicio.suscribir()
+            self.cliente("pedir", "suspendete")
+            eventos = []
+            while not cola.empty():
+                eventos.append(json.loads(cola.get()))
+            self.servicio.desuscribir(cola)
+            self.assertEqual(eventos[-2].get("cancelada"), cancelada, eventos)
+
     def test_segundo_servicio_no_pisa_al_primero(self):
         self.arrancar()
         with self.assertRaisesRegex(rh.ErrorConfig, "Ya hay un servicio"):

@@ -426,12 +426,12 @@ HyDE no conoce estos archivos, así que no los toca al actualizar.
 
 - El micrófono está abierto solo mientras se mantiene la tecla. Si se mantiene más de 30 segundos, corta solo y envía lo grabado.
 - Un toque de menos de 0,3 segundos se ignora.
-- Al terminar, una notificación muestra lo que entendió y lo que hizo. Si la orden es suspender, avisa cómo cancelarla.
-- Apretar la tecla durante la cuenta regresiva de suspender no la cancela. Para eso está `rh-asistente cancelar`.
+- El [robot](#robot-en-pantalla) muestra lo que entendió y lo que hizo. Si el robot no está en marcha, lo muestra una notificación. Si la orden es suspender, avisa cómo cancelarla.
+- Apretar la tecla durante la cuenta regresiva de suspender no la cancela. Para eso están el botón **Cancelar** del robot y `rh-asistente cancelar`.
 - Con la sesión bloqueada o la PC suspendida, la tecla no puede abrir el micrófono. Si la sesión se bloquea mientras se la mantiene, soltarla lo cierra igual y envía lo grabado.
 - Para apagar las notificaciones: `systemctl --user edit rh-asistente`, agregar `Environment=RH_ASISTENTE_AVISOS=0` debajo de `[Service]` y reiniciar el servicio.
 
-**Por texto:**
+**Por texto:** con el robot (`Super + Shift + Espacio`) o desde una terminal:
 
 ```bash
 rh-asistente pedir "bajá el brillo"
@@ -448,6 +448,34 @@ rh-asistente eventos                        # cambios de estado, un JSON por lí
 - Bajar el brillo se detiene en el 5%, para no dejar la pantalla a oscuras.
 - Si el sistema rechaza una acción, por ejemplo suspender mientras algo lo impide, figura como fallida con el motivo.
 - `pedir` termina con código 0 solo si se hizo todo. Si no entendió, si hay que elegir o si se canceló, termina con 1.
+
+#### Robot en pantalla
+
+`rh-asistente-robot` es el robot que está abajo a la derecha, en el monitor que tiene el foco. Muestra en qué anda el asistente y deja escribirle. Flota sobre las ventanas sin moverlas. `instalar.sh` lo instala junto con el asistente.
+
+| Cara | Texto | Qué pasa |
+|---|---|---|
+| Ojos abiertos | En espera | No hay ninguna orden en curso |
+| Ondas | Te escucho | El micrófono está abierto |
+| Tres puntos | Pensando, Entendido, Ejecutando | Está atendiendo la orden |
+| Ceja levantada, en ámbar | En 5 segundos | Cuenta regresiva: se puede cancelar |
+| Sonrisa | Listo | Hizo todo |
+| Ojos en cruz, en rojo | Problema | No hizo algo. El motivo está en el panel |
+| Ojos en cruz, en rojo | Sin conexión | El servicio `rh-asistente` no está en marcha. El robot sigue intentando solo |
+
+- **Escribir una orden:** `Super + Shift + Espacio`, escribir y `Enter`. También se puede hacer clic en el robot y después en el cuadro de texto. El mismo atajo cierra el panel; si estaba abierto pero sin el cursor, primero pone el cursor.
+- **Cancelar:** durante la cuenta regresiva, el botón **Cancelar**. `Esc` hace lo mismo si el cursor está en el panel.
+- **Cerrar el panel:** `Esc` o clic en el robot.
+- **Al hablar** se abre solo, sin quitarle el teclado a la ventana en uso, y se cierra unos 6 segundos después de terminar. Si se lo está usando, espera. Los errores quedan hasta cerrarlos.
+- **Pantalla completa:** el robot se esconde detrás de la ventana y su atajo no hace nada. Mientras está tapado vuelven las notificaciones, también la de la cuenta regresiva de una orden por voz, que dice cómo cancelarla.
+- **Notificaciones:** mientras el robot está a la vista, el asistente no manda. Si se cierra o queda tapado, vuelven.
+- **Colores:** salen del fondo de pantalla, de `~/.cache/hyde/wall.dcol`, y cambian con él. Si no se puede leer o el texto quedaría poco legible, usa los del diseño original. El ámbar y el rojo no siguen al fondo.
+- **Movimiento:** se apaga con `gsettings set org.gnome.desktop.interface enable-animations false`, que vale para todas las apps GTK.
+- **Verlo sin dar órdenes:** `rh-asistente-robot --demo listo` muestra un estado de ejemplo. `--help` lista los demás. `Ctrl + C` lo cierra.
+
+**Pararlo** hasta el próximo inicio de sesión: `systemctl --user stop rh-asistente-robot`. **Desactivarlo:** `systemctl --user disable --now rh-asistente-robot`. El asistente sigue funcionando por voz y por terminal, con notificaciones.
+
+#### Acciones y seguridad
 
 **Agregar una acción.** Editar `~/.config/rh-asistente/acciones.toml` y copiar el cambio a `asistente/acciones.toml`, para que quede en el repo. Los tipos de argumento están explicados al principio del archivo. Ejemplo:
 
@@ -479,7 +507,7 @@ Después, `systemctl --user restart rh-asistente` y probar con `--simular`. Si l
 - **Audio:** la grabación va a `$XDG_RUNTIME_DIR`, que está en memoria, y se borra antes de enviarla. En el historial queda solo el texto que entendió Gemini.
 - **Lo que sale de la PC:** el audio o el texto del pedido, solo al pedir algo, y la descripción de las acciones, que van a Gemini. La búsqueda de apps y archivos se hace acá.
 
-**Desactivarlo:** `systemctl --user disable --now rh-asistente`.
+**Desactivar todo:** `systemctl --user disable --now rh-asistente rh-asistente-robot`.
 
 ## Problemas comunes
 
@@ -508,6 +536,7 @@ Hyprland --verify-config -c /ruta/al/archivo.lua
 | `Super + Enter` | Pantalla completa (también con el Enter numérico) |
 | `Super + Shift + D` | Menú de logout |
 | `Super + Espacio` (mantener) | Hablarle al asistente |
+| `Super + Shift + Espacio` | Escribirle al asistente |
 | `Super + KP_Add / KP_Multiply / KP_Subtract` | Temperatura de color |
 
 ### Apps y menús

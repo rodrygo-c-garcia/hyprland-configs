@@ -928,8 +928,9 @@ def linea(resultado):
 class Orden:
     """Una orden en curso, que se puede cancelar entre acción y acción."""
 
-    def __init__(self, ident):
+    def __init__(self, ident, notificar=None):
         self.id = ident
+        self.notificar = notificar
         self.cancelada = threading.Event()
         self._candado = threading.Lock()
         self._ejecutando = False
@@ -985,6 +986,7 @@ class Servicio:
         self._ultima = 0
         self._ultimo_clip = 0
         self._suscriptores = []
+        self._robots = {}  # cola de cada robot en pantalla: función que dice si está a la vista
         self._evento = {"estado": "reposo"}
 
     # Salidas: todo lo que sale del servicio pasa por serializar(), que tapa la clave.
@@ -1015,17 +1017,23 @@ class Servicio:
             elif not set(self._ordenes) - {terminada}:
                 self._publicar("reposo")
 
-    def suscribir(self):
-        """Cola con el estado actual y los cambios que sigan."""
+    def suscribir(self, robot=None):
+        """Cola con el estado actual y los cambios que sigan.
+
+        robot es para el robot en pantalla: una función que dice si sigue conectado y a la vista.
+        """
         cola = queue.Queue(maxsize=100)
         with self._candado:
             cola.put(self.serializar(self._evento))
             self._suscriptores.append(cola)
+            if robot:
+                self._robots[cola] = robot
         return cola
 
     def desuscribir(self, cola):
         with self._candado:
             self._suscriptores.remove(cola)
+            self._robots.pop(cola, None)
 
     def _anotar(self, registro):
         try:
@@ -1104,9 +1112,9 @@ class Servicio:
                 f"El audio tiene que ser un archivo WAV de hasta {MAX_GRABACION} segundos.", error=True)
         return self._procesar_audio(datos, simular, avisar)
 
-    def _procesar_audio(self, datos, simular, avisar):
+    def _procesar_audio(self, datos, simular, avisar, notificar=None):
         audio = {"mimeType": "audio/wav", "data": base64.b64encode(datos).decode()}
-        return self.procesar([{"inlineData": audio}], None, simular, avisar)
+        return self.procesar([{"inlineData": audio}], None, simular, avisar, notificar)
 
     # Voz
 
@@ -1196,9 +1204,7 @@ class Servicio:
             nonlocal oido
             if mensaje["tipo"] == "oido":
                 oido = mensaje["texto"]
-            elif mensaje["tipo"] == "aviso":
-                self._notificar(oido, mensaje["texto"])
-        respuesta = self._procesar_audio(datos, False, avisar)
+        respuesta = self._procesar_audio(datos, False, avisar, lambda texto: self._notificar(oido, texto))
         self._notificar(oido, respuesta["texto"])
 
     def _fallo_de_voz(self, texto):
@@ -1208,9 +1214,16 @@ class Servicio:
         return self._respuesta(texto, error=True)
 
     def _notificar(self, oido, texto):
+        """Devuelve False si no hizo falta, porque hay un robot a la vista."""
+        with self._candado:
+            robots = list(self._robots.values())
+        if any([a_la_vista() for a_la_vista in robots]):
+            return False  # el robot ya lo está mostrando
+
         def tapar(t):
             return json.loads(self.serializar(t))
         self._avisador(tapar(f"«{oido}»" if oido else "Asistente"), tapar(texto))
+        return True
 
     def limpiar_clips(self):
         """Borra lo que haya dejado un servicio que se cortó mientras grababa."""
@@ -1232,14 +1245,15 @@ class Servicio:
             grabacion.guardada.wait(max(0, limite - time.monotonic()))
         self.limpiar_clips()  # por si algo no llegó a cerrarse a tiempo
 
-    def procesar(self, partes, texto, simular, avisar):
+    def procesar(self, partes, texto, simular, avisar, notificar=None):
         """Orden completa: consulta a Gemini, revisa, ejecuta y anota. avisar() recibe los avances.
 
         texto es None si la orden llega hablada; en ese caso se usa lo que oyó Gemini.
+        notificar() muestra la cuenta regresiva si no hay un robot que lo haga.
         """
         with self._candado:
             self._ultima += 1
-            orden = self._ordenes[self._ultima] = Orden(self._ultima)
+            orden = self._ordenes[self._ultima] = Orden(self._ultima, notificar)
         try:
             avisar({"tipo": "recibida", "id": orden.id})
             with self._turno:
@@ -1278,7 +1292,11 @@ class Servicio:
             "texto": oido.get("oido", "") if hablada else texto, "simular": simular, "llamadas": resultados,
             "ok": respuesta["ok"], "resultado": respuesta["texto"], "segundos": respuesta["segundos"],
         })
-        self._emitir("listo" if respuesta["ok"] else "error", id=orden.id, texto=respuesta["texto"], **oido)
+        # Cancelar no es una falla: así el robot los distingue.
+        final = {"cancelada": True} if orden.cancelada.is_set() and all(
+            r["estado"] == "cancelado" for r in resultados) else {}
+        self._emitir("listo" if respuesta["ok"] else "error", id=orden.id, texto=respuesta["texto"],
+                     **oido, **final)
         self._descansar(orden.id)
         return respuesta
 
@@ -1310,9 +1328,15 @@ class Servicio:
         if simular:
             return "simulado", f"correría: {shlex.join(argv)}"
         if accion.nivel == "confirmar":
-            avisar({"tipo": "aviso", "texto": f"{nombre}: en {CUENTA_REGRESIVA} segundos. "
-                                              "Para cancelar: rh-asistente cancelar"})
+            def aviso(segundos):
+                return (f"{nombre}: en {segundos} segundo{'' if segundos == 1 else 's'}. "
+                        "Para cancelar: rh-asistente cancelar")
+            avisar({"tipo": "aviso", "texto": aviso(CUENTA_REGRESIVA)})
+            falta_notificar = orden.notificar is not None
             for restan in range(CUENTA_REGRESIVA, 0, -1):
+                # En cada segundo: al robot lo pueden tapar en medio de la cuenta.
+                if falta_notificar and orden.notificar(aviso(restan)):
+                    falta_notificar = False
                 self._emitir("confirmando", id=orden.id, accion=nombre, segundos=restan)
                 if self._esperar(orden.cancelada, 1):
                     return "cancelado", ""
@@ -1373,8 +1397,8 @@ class Conexion(socketserver.StreamRequestHandler):
             respuesta = servicio.cancelar(pedido.get("id"))
         elif orden == "estado" and not pedido:
             respuesta = servicio.estado()
-        elif orden == "eventos" and not pedido:
-            return self._eventos(servicio)
+        elif orden == "eventos" and pedido in ({}, {"cliente": "robot"}):
+            return self._eventos(servicio, robot=bool(pedido))
         else:
             respuesta = servicio._respuesta("Pedido mal formado.", error=True)
         self._mandar(respuesta)
@@ -1387,17 +1411,39 @@ class Conexion(socketserver.StreamRequestHandler):
         with contextlib.suppress(OSError):
             self._escribir(self.server.servicio.serializar(datos))
 
-    def _eventos(self, servicio):
-        cola = servicio.suscribir()
+    def _sigue_conectado(self):
+        """Lee lo que haya mandado el cliente, sin esperar. El robot avisa {"visible": true o false}."""
+        with self._lectura:
+            try:
+                while leido := self.connection.recv(4096, socket.MSG_DONTWAIT):
+                    *lineas, resto = (self._resto + leido).split(b"\n")
+                    self._resto = resto[-4096:]
+                    for texto in lineas:
+                        with contextlib.suppress(ValueError, RecursionError):
+                            mensaje = json.loads(texto)
+                            if isinstance(mensaje, dict) and isinstance(mensaje.get("visible"), bool):
+                                self._visible = mensaje["visible"]
+                return False
+            except BlockingIOError:
+                return True
+            except (OSError, ValueError):
+                return False
+
+    def _robot_a_la_vista(self):
+        return self._sigue_conectado() and self._visible
+
+    def _eventos(self, servicio, robot):
+        # Lo usan este hilo y el que notifica.
+        self._lectura, self._resto, self._visible = threading.Lock(), b"", True
+        cola = servicio.suscribir(self._robot_a_la_vista if robot else None)
         try:
             while True:
                 try:
                     self._escribir(cola.get(timeout=30))
                 except queue.Empty:
                     # Sin novedades: se aprovecha para ver si el cliente sigue ahí.
-                    with contextlib.suppress(BlockingIOError):
-                        if not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT):
-                            return
+                    if not self._sigue_conectado():
+                        return
         except OSError:
             pass
         finally:
