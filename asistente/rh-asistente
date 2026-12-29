@@ -621,6 +621,23 @@ DEL_SISTEMA = {"minimo_brillo": minimo_brillo}
 LECTURAS = {"brillo_actual": brillo_actual, "volumen_actual": volumen_actual}
 
 
+def revisar_sentido(accion, direccion, porcentaje):
+    """Rechaza un nivel que iría en contra de la dirección: "subir un 10%" no es dejarlo al 10%."""
+    if direccion not in ("subir", "bajar"):
+        raise Rechazo(f"{direccion} no lleva un porcentaje")
+    try:
+        actual = int(LECTURAS[f"{accion}_actual"]({}).split()[0])
+    except Fallo as error:
+        raise Rechazo(str(error)) from None
+    final = porcentaje
+    if accion == "brillo" and direccion == "bajar":  # por debajo del piso quedaría en el piso
+        maximo = _leer_pantalla("max_brightness")[0]
+        final = max(porcentaje, round(100 * _piso(maximo) / maximo))
+    if final < actual if direccion == "subir" else final > actual:
+        raise Rechazo(f"está al {actual} % y {direccion} al {porcentaje} % lo "
+                      f"{'bajaría' if direccion == 'subir' else 'subiría'}")
+
+
 # --- Guardia -----------------------------------------------------------------
 
 class Guardia:
@@ -647,6 +664,8 @@ class Guardia:
                     continue
                 raise Rechazo(f"falta {argumento}")
             valores[argumento] = self._revisar(argumento, datos, valor)
+        if {"direccion", "porcentaje"} <= set(valores) and f"{nombre}_actual" in LECTURAS:
+            revisar_sentido(nombre, valores["direccion"], int(valores["porcentaje"]))
         # En una sola pasada: lo que trae un valor no se vuelve a reemplazar.
         comando = accion.elegir_comando(valores)
         reemplazos = {n: DEL_SISTEMA[n]() for n in DEL_SISTEMA if any(f"{{{n}}}" in p for p in comando)} | valores
@@ -1338,7 +1357,7 @@ class Servicio:
             if mensaje["tipo"] == "oido":
                 oido = mensaje["texto"]
         respuesta = self._procesar_audio(datos, False, avisar, lambda texto: self._notificar(oido, texto))
-        self._notificar(oido, respuesta["texto"])
+        self._notificar(oido, "\n".join(respuesta[c] for c in ("texto", "detalle") if c in respuesta))
 
     def _fallo_de_voz(self, texto):
         self._emitir("error", texto=texto)
@@ -1428,6 +1447,8 @@ class Servicio:
         # Cancelar no es una falla: así el robot los distingue.
         final = {"cancelada": True} if orden.cancelada.is_set() and all(
             r["estado"] == "cancelado" for r in resultados) else {}
+        if "detalle" in respuesta:
+            final["detalle"] = respuesta["detalle"]
         self._emitir("listo" if respuesta["ok"] else "error", id=orden.id, texto=respuesta["texto"],
                      **oido, **final)
         self._descansar(orden.id)
@@ -1457,6 +1478,9 @@ class Servicio:
                                     ok=all(r["estado"] in ("hecho", "simulado") for r in resultados))
         # Para la terminal: cada frase con su detalle técnico.
         respuesta["detallado"] = "\n".join(f"{f}  [{linea(r)}]" for f, r in zip(frases, resultados))
+        detalle = [linea(r) for r in resultados if r["estado"] in ("simulado", "fallo", "rechazado")]
+        if detalle:
+            respuesta["detalle"] = "\n".join(detalle)
         return respuesta
 
     def _una_accion(self, orden, nombre, argumentos, simular, avisar):

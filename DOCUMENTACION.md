@@ -447,8 +447,9 @@ rh-asistente eventos                        # cambios de estado, un JSON por lí
 - La búsqueda de archivos dura hasta 4 segundos y no entra en carpetas ocultas, `node_modules` ni otros discos (tampoco en subvolúmenes de btrfs). Si no llegó a mirar todo, no abre nada y muestra lo que encontró. Para abrirlo, repetir la orden con la ruta, por ejemplo `~/Documentos/factura.pdf`.
 - **Brillo y volumen:** con un porcentaje quedan en ese nivel ("subí el brillo al 60%", "bajá el volumen al 30%"). Sin porcentaje se mueven un paso: 10% el brillo, 5% el volumen.
 - El brillo no baja del 5%, para no dejar la pantalla a oscuras. Si se pide menos, queda en el 5% y lo dice. El volumen no pasa del 100%: pedir más se rechaza.
+- Un porcentaje es siempre el nivel final. Para "subí el volumen un 10%" se mueve un paso. Si el nivel pedido va en contra de la orden, como subir a menos de lo que hay, no hace nada y lo dice.
 - La respuesta dice el nivel que quedó de verdad, leído después del cambio: `Brillo al 5 %, el mínimo permitido (pediste 2 %)`.
-- El robot y las notificaciones muestran una frase corta. La terminal agrega el detalle técnico entre corchetes.
+- El robot y las notificaciones muestran una frase corta, y debajo el detalle técnico si la orden falló, se rechazó o era simulada. La terminal agrega el detalle técnico entre corchetes.
 - Si el sistema rechaza una acción, por ejemplo suspender mientras algo lo impide, figura como fallida con el motivo.
 - `pedir` termina con código 0 solo si se hizo todo. Si no entendió, si hay que elegir o si se canceló, termina con 1.
 

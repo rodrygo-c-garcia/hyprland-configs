@@ -45,13 +45,13 @@ frase = "Brillo al {brillo_actual}"
 tipo = "opcion"
 opciones = ["subir", "bajar"]
 opcional = true
-descripcion = "Si hay que subir o bajar el brillo. Es obligatorio si la orden no dice un porcentaje."
+descripcion = "Si hay que subir o bajar el brillo. Es obligatorio si la orden no dice a qué nivel llegar."
 [brillo.argumentos.porcentaje]
 tipo = "entero"
 minimo = 0
 maximo = 100
 opcional = true
-descripcion = "Nivel final, de 0 a 100. Es obligatorio si la orden lo nombra: \"subí el brillo al 60%\" es 60, \"brillo al máximo\" es 100. Omitirlo si no lo nombra."
+descripcion = "Nivel final, de 0 a 100, solo si la orden dice a qué nivel llegar: \"subí el brillo al 60%\" es 60, \"brillo al máximo\" es 100. Omitirlo si dice cuánto cambiar (\"un 10%\", \"un poco\"): ahí va solo direccion."
 [brillo.comando_con]
 porcentaje = ["brightnessctl", "--quiet", "--min-value={minimo_brillo}", "set", "{porcentaje}%"]
 [brillo.comando_segun.direccion]
@@ -66,13 +66,13 @@ frase = "Volumen al {volumen_actual}"
 tipo = "opcion"
 opciones = ["subir", "bajar", "silenciar"]
 opcional = true
-descripcion = "Qué hacer con el volumen. Es obligatorio si la orden no dice un porcentaje."
+descripcion = "Qué hacer con el volumen. Es obligatorio si la orden no dice a qué nivel llegar."
 [volumen.argumentos.porcentaje]
 tipo = "entero"
 minimo = 0
 maximo = 100
 opcional = true
-descripcion = "Nivel final, de 0 a 100. Es obligatorio si la orden lo nombra: \"bajá el volumen al 30%\" es 30, \"volumen al máximo\" es 100. Omitirlo si no lo nombra."
+descripcion = "Nivel final, de 0 a 100, solo si la orden dice a qué nivel llegar: \"bajá el volumen al 30%\" es 30, \"volumen al máximo\" es 100. Omitirlo si dice cuánto cambiar (\"un 10%\", \"un poco\"): ahí va solo direccion."
 [volumen.comando_con]
 porcentaje = ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", "{porcentaje}%"]
 [volumen.comando_segun.direccion]

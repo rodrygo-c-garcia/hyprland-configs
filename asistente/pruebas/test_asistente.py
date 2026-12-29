@@ -256,6 +256,49 @@ class Ordenes(Base):
                     f"{accion.capitalize()}: no lo hice, porcentaje tiene que ser un número entre 0 y 100")))
                 self.assertEqual(self.corridos, [])
 
+    def test_direccion_y_porcentaje_que_se_contradicen_no_corren(self):
+        # Brillo al 45 % y volumen al 75 %.
+        for accion, direccion, porcentaje, motivo in (
+                ("volumen", "silenciar", 30, "silenciar no lleva un porcentaje"),
+                ("volumen", "subir", 10, "está al 75 % y subir al 10 % lo bajaría"),
+                ("volumen", "bajar", 80, "está al 75 % y bajar al 80 % lo subiría"),
+                ("brillo", "subir", 10, "está al 45 % y subir al 10 % lo bajaría"),
+                ("brillo", "bajar", 60, "está al 45 % y bajar al 60 % lo subiría")):
+            self.assertEqual(self.ajustar(accion, direccion=direccion, porcentaje=porcentaje),
+                             (1, f"{accion.capitalize()}: no lo hice, {motivo}"))
+            self.assertEqual(self.corridos, [])
+        for accion, direccion, porcentaje in (("volumen", "subir", 80), ("volumen", "bajar", 30),
+                                              ("brillo", "subir", 60), ("brillo", "bajar", 10)):
+            self.assertEqual(self.ajustar(accion, direccion=direccion, porcentaje=porcentaje)[0], 0)
+            self.assertEqual(self.corridos[0][-1], f"{porcentaje}%")
+
+    def test_bajar_por_debajo_del_minimo_no_sube(self):
+        (self.raiz / "backlight/panel/brightness").write_text("8")  # 3 %: el piso es 5 %
+        self.assertEqual(self.ajustar("brillo", direccion="bajar", porcentaje=2)[0], 1)
+        self.assertEqual(self.corridos, [])
+
+    def test_sin_nivel_actual_no_se_arriesga(self):
+        self.sonido = ""
+        self.assertEqual(self.ajustar("volumen", direccion="subir", porcentaje=80),
+                         (1, "Volumen: no lo hice, no se pudo leer el volumen"))
+        self.assertEqual(self.corridos, [])
+
+    def test_el_detalle_tecnico_va_aparte_al_simular_y_al_fallar(self):
+        self.arrancar()
+        cola = self.servicio.suscribir()
+        self.fallar["wpctl"] = "código 1"
+        for pedido, simular, texto, detalle in (
+                (llamada("brillo", porcentaje=45), False, "Brillo al 45 %", None),
+                (llamada("suspender"), True, "Suspender: simulado, no hice nada",
+                 "suspender: simulado, correría: systemctl suspend"),
+                (llamada("volumen", direccion="subir"), False, "Volumen: falló, código 1",
+                 "volumen (direccion: subir): falló, código 1"),
+                (llamada("nada", a="b"), False, "Nada: no lo hice, esa acción no está en la lista",
+                 "nada (a: b): rechazado, esa acción no está en la lista")):
+            self.pedir(pedido, simular=simular)
+            eventos = [json.loads(cola.get()) for _ in range(cola.qsize())]
+            self.assertEqual((eventos[-2]["texto"], eventos[-2].get("detalle")), (texto, detalle))
+
     def test_sin_direccion_ni_porcentaje_se_rechaza(self):
         self.assertEqual(self.ajustar("brillo"), (1, "Brillo: no lo hice, falta direccion o porcentaje"))
         self.assertEqual(self.corridos, [])
@@ -958,6 +1001,11 @@ class Voz(Base):
     def test_aviso_con_lo_oido_y_el_resultado(self):
         self.decir(escuchado("Bajá\nel brillo"), llamada("brillo", direccion="bajar"))
         self.assertEqual(self.avisos, [("«Bajá el brillo»", "Brillo al 45 %")])
+
+    def test_aviso_de_una_falla_con_el_detalle(self):
+        self.decir(escuchado("x"), llamada("nada", a="b"))
+        self.assertEqual(self.avisos, [("«x»", "Nada: no lo hice, esa acción no está en la lista\n"
+                                               "nada (a: b): rechazado, esa acción no está en la lista")])
 
     def test_suspender_por_voz_avisa_como_cancelar(self):
         self.decir(escuchado("suspendete"), llamada("suspender"))

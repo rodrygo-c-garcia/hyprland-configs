@@ -122,7 +122,7 @@ class Vista:
         elif estado == "confirmando":
             self._resultado = ["Se hace al terminar la cuenta, salvo que lo canceles."]
         elif estado in ("listo", "error"):
-            self._resultado = texto.splitlines()
+            self._resultado = texto.splitlines() + str(evento.get("detalle") or "").splitlines()
         else:
             self._resultado = []
         if self.fase in ("listo", "cancelada", "error"):

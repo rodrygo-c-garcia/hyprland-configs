@@ -121,6 +121,11 @@ class Estados(unittest.TestCase):
         self.vista.tic(self.ahora + robot.SEGUNDOS_RESULTADO, False)
         self.assertFalse(self.vista.en_pantalla)
 
+    def test_el_detalle_va_debajo_de_la_frase(self):
+        for estado in ("listo", "error"):  # simulada y fallida
+            self.llegan((estado, {"id": 1, "texto": "Frase", "detalle": "x: correría: y"}))
+            self.assertEqual(self.vista.lineas, ["Frase", "x: correría: y"])
+
     def test_en_reposo_no_esta_en_pantalla(self):
         self.assertFalse(self.vista.en_pantalla)
         self.llegan(("reposo", {}))
