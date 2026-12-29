@@ -59,6 +59,7 @@ hyprctl reload && hyprctl configerrors   # sin errores = OK
 | `mis-temas.lst` | Temas de HyDE que se conservan | Sí |
 | `logos/` | Imágenes que aparecen al abrir la terminal | Sí |
 | `frases.txt` | Frases que aparecen al abrir la terminal | Sí |
+| `rofi-adaptativo/` | Copia del script y el timer que ordenan rofi por uso reciente | Sí, y volver a instalar |
 | `shaders/` | Filtros de pantalla que ofrece HyDE | Solo agregar propios (`rh-*`) |
 | `themes/colors.conf` | Paleta del wallpaper, la usa hyprlock | No, se regenera |
 | `.atl/`, `.engram`, `.pi/`, `odd/` | Datos de los agentes de código | No es de Hyprland |
@@ -386,6 +387,25 @@ HyDE marca `~/.config/fastfetch` como `preserve`, así que no pisa ese archivo. 
 "source": "\"$(find $HOME/.config/hypr/logos -type f | shuf -n 1)\"",
 "text": "grep . $HOME/.config/hypr/frases.txt | shuf -n 1"
 ```
+
+### Orden de las apps en rofi
+
+rofi ordena las apps por cantidad de aperturas y guarda la cuenta en `~/.cache/rofi3.druncache`. Solo suma lo que se abre desde rofi, y nunca descuenta. Para que el orden siga el uso actual, `rh-rofi-decay` reduce todos los puntos a la mitad una vez por semana. Si la PC estaba apagada, corre al volver a entrar.
+
+HyDE no conoce estos archivos, así que no los toca al actualizar. Para instalarlos, o después de editarlos en `rofi-adaptativo/`:
+
+```bash
+cd ~/.config/hypr/rofi-adaptativo
+install -m755 rh-rofi-decay ~/.local/bin/
+install -Dm644 -t ~/.config/systemd/user/ rh-rofi-decay.service rh-rofi-decay.timer
+systemctl --user daemon-reload
+systemctl --user enable --now rh-rofi-decay.timer
+```
+
+- **Aplicarlo ahora:** `rh-rofi-decay`.
+- **Ver cuándo corre:** `systemctl --user list-timers rh-rofi-decay.timer`.
+- **Cambiar la frecuencia:** `OnCalendar` en el timer (`daily`, `weekly`, `monthly`).
+- **Desactivarlo:** `systemctl --user disable --now rh-rofi-decay.timer`.
 
 ## Problemas comunes
 

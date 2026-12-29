@@ -32,6 +32,7 @@ No borrar el bloque `if not hyde then ... end` de `hyprland.lua`: es el que carg
 | ✅ `logos/` | Imágenes que muestra fastfetch al abrir la terminal |
 | ✅ `frases.txt` | Frases que muestra fastfetch, una por línea |
 | ✅ `hyde-scripts/` | Copia versionada de `~/.config/hyde/scripts/`, los scripts que ganan sobre los de HyDE |
+| ✅ `rofi-adaptativo/` | Copia versionada de `~/.local/bin/rh-rofi-decay` y su timer de systemd (`~/.config/systemd/user/`) |
 | ✅ `~/.config/pypr/config.toml` | Terminal desplegable |
 | ✅ `~/.config/hyde/config.toml` | Overrides de HyDE (hoy vacío) |
 | 🟡 `hyprlock/` | Layouts de bloqueo. Cada update los reemplaza; los propios llevan prefijo `rh-` |

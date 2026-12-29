@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Hace adaptativo el orden de apps de rofi.
+# rofi suma un punto cada vez que se abre una app y nunca los descuenta. Acá se
+# reducen todos a la mitad: lo que se deja de usar baja y lo que se usa hoy sube.
+# Lo corre cada semana rh-rofi-decay.timer.
+set -euo pipefail
+
+cache="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/rofi3.druncache}"
+[[ -s "$cache" ]] || exit 0
+
+# Se escribe aparte y se reemplaza de una vez, para no dejar el archivo a medias.
+tmp="$(mktemp "$cache.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+awk '/^[0-9]+ ./ { n = int($1 / 2); sub(/^[0-9]+ /, ""); print n, $0 }' "$cache" > "$tmp"
+[[ -s "$tmp" ]] || { echo "rh-rofi-decay: formato inesperado en $cache, no se cambia nada" >&2; exit 1; }
+chmod --reference="$cache" "$tmp"
+mv "$tmp" "$cache"

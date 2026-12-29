@@ -1,0 +1,6 @@
+[Unit]
+Description=Reduce a la mitad los puntos de uso de las apps en rofi
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/rh-rofi-decay

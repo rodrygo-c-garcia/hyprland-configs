@@ -71,6 +71,15 @@ mkdir -p ~/.config/hyde/scripts
 cp ~/.config/hypr/hyde-scripts/uwsm ~/.config/hyde/scripts/ && chmod +x ~/.config/hyde/scripts/uwsm
 ```
 
+**Orden de rofi por uso reciente.** Instalar el script y su timer:
+
+```bash
+cd ~/.config/hypr/rofi-adaptativo
+install -Dm755 -t ~/.local/bin/ rh-rofi-decay
+install -Dm644 -t ~/.config/systemd/user/ rh-rofi-decay.service rh-rofi-decay.timer
+systemctl --user daemon-reload && systemctl --user enable --now rh-rofi-decay.timer
+```
+
 **Inactividad.** Reiniciar el servicio para que tome `hypridle.conf`:
 
 ```bash
