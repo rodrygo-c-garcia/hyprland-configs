@@ -419,7 +419,9 @@ install -Dm644 -t ~/.config/pipewire/filter-chain.conf.d/ ~/.config/hypr/mic-lap
 systemctl --user enable --now filter-chain.service
 ```
 
+- **Cuándo se usa:** al desconectar el micrófono USB, y el USB vuelve solo al conectarlo. Si no pasa, elegir una vez este y después el USB: el sistema recuerda ese orden.
 - **Usarlo siempre:** `pactl set-default-source rh-mic-laptop`. También se elige en `pavucontrol` o en cada app.
+- **Volumen del micrófono en uso:** `pactl set-source-volume @DEFAULT_SOURCE@ 60%`, o en `pavucontrol`, pestaña Dispositivos de entrada.
 - **Probarlo:** `pw-record --target rh-mic-laptop /tmp/prueba.wav`, hablar, `Ctrl + C` y `pw-play /tmp/prueba.wav`.
 - **Quitarlo:** borrar el archivo de `filter-chain.conf.d/` y correr `systemctl --user disable --now filter-chain.service`.
 
