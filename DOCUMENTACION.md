@@ -425,6 +425,19 @@ systemctl --user enable --now filter-chain.service
 - **Probarlo:** `pw-record --target rh-mic-laptop /tmp/prueba.wav`, hablar, `Ctrl + C` y `pw-play /tmp/prueba.wav`.
 - **Quitarlo:** borrar el archivo de `filter-chain.conf.d/` y correr `systemctl --user disable --now filter-chain.service`.
 
+### Micrófono de la cámara USB
+
+`mic-usb/rh-mic-usb.conf` crea **"Micrófono USB (limpio)"**: le quita al micrófono de la cámara lo que suena por los parlantes, el ruido de fondo y los graves. El original sigue disponible.
+
+```bash
+install -Dm644 -t ~/.config/pipewire/filter-chain.conf.d/ ~/.config/hypr/mic-usb/rh-mic-usb.conf
+systemctl --user enable filter-chain.service && systemctl --user restart filter-chain.service
+```
+
+- **Usarlo siempre:** `pactl set-default-source rh-mic-usb`. Sin la cámara conectada queda mudo: elegir otro.
+- **Volver al original:** elegir "USB 2.0 Camera" en `pavucontrol`, pestaña Dispositivos de entrada.
+- **No quita el rebote de la voz en las paredes.** Eso baja acercando el micrófono, o con cortinas, alfombra o ropa cerca.
+
 ## Problemas comunes
 
 **Un cambio no se aplica.** Correr `hyprctl reload && hyprctl configerrors`. Si no hay errores, revisar si hay un workflow activo: existe `~/.local/state/hyde/lua_state/workflows.lua`.

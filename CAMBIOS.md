@@ -26,6 +26,7 @@ ver rofi-adaptativo 'cmp $r/rofi-adaptativo/rh-rofi-decay ~/.local/bin/rh-rofi-d
   systemctl --user is-active rh-rofi-decay.timer'
 ver pixel-opcional 'systemctl --user is-active hypr-pixel.service && systemctl --user is-active hypr-pixel-robot.service'
 ver mic-laptop 'cmp $r/mic-laptop/rh-mic-laptop.conf ~/.config/pipewire/filter-chain.conf.d/rh-mic-laptop.conf && systemctl --user is-active filter-chain.service'
+ver mic-usb 'cmp $r/mic-usb/rh-mic-usb.conf ~/.config/pipewire/filter-chain.conf.d/rh-mic-usb.conf && systemctl --user is-active filter-chain.service'
 ver boton-logout 'cmp $r/hyde-scripts/uwsm ~/.config/hyde/scripts/uwsm && test -x ~/.config/hyde/scripts/uwsm'
 ver pantalla-de-bloqueo 'grep "LAYOUT_PATH=.*rh-sf-pro" $r/hyprlock.conf'
 ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && grep hypr/frases.txt ~/.config/fastfetch/config.jsonc'
@@ -34,6 +35,12 @@ ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && g
 ## Cambios
 
 Lo más nuevo va arriba.
+
+### 2026-12-30 · `mic-usb`: micrófono de la cámara sin eco de parlantes
+
+- **Por qué:** la cámara graba de lejos y capta los parlantes y el ruido del ambiente.
+- **Qué hace:** crea otro micrófono con cancelación de eco y reducción de ruido. No cambia el predeterminado.
+- **Aplicar:** solo con esa cámara (Sonix USB 2.0). "Micrófono de la cámara USB", en `DOCUMENTACION.md`. Sin ella, el `FALTA` se puede ignorar.
 
 ### 2026-12-29 · `mic-laptop`: micrófono interno sin ruido
 
