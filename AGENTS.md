@@ -35,6 +35,7 @@ No borrar el bloque `if not hyde then ... end` de `hyprland.lua`: es el que carg
 | ✅ `frases.txt` | Frases que muestra fastfetch, una por línea |
 | ✅ `hyde-scripts/` | Copia versionada de `~/.config/hyde/scripts/`, los scripts que ganan sobre los de HyDE |
 | ✅ `rofi-adaptativo/` | Copia versionada de `~/.local/bin/rh-rofi-decay` y su timer de systemd (`~/.config/systemd/user/`) |
+| ✅ `mic-laptop/` | Filtro de PipeWire que limpia el micrófono interno de la HP 255 G9. Se instala en `~/.config/pipewire/filter-chain.conf.d/` |
 | ✅ `~/.config/pypr/config.toml` | Terminal desplegable |
 | ✅ `~/.config/hyde/config.toml` | Overrides de HyDE (hoy vacío) |
 | 🟡 `hyprlock/` | Layouts de bloqueo. Cada update los reemplaza; los propios llevan prefijo `rh-` |

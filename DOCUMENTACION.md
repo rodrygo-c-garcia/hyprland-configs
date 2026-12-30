@@ -410,6 +410,19 @@ systemctl --user enable --now rh-rofi-decay.timer
 - **Cambiar la frecuencia:** `OnCalendar` en el timer (`daily`, `weekly`, `monthly`).
 - **Desactivarlo:** `systemctl --user disable --now rh-rofi-decay.timer`.
 
+### Micrófono interno de la notebook
+
+El micrófono interno de la HP 255 G9 llega en dos canales, y el derecho es solo ruido saturado. Los programas mezclan los dos: por eso se oye como una fiesta o un tren. `mic-laptop/rh-mic-laptop.conf` crea otro micrófono, **"Micrófono laptop (sin ruido)"**, que usa nada más que el izquierdo. El original sigue en la lista: no elegirlo.
+
+```bash
+install -Dm644 -t ~/.config/pipewire/filter-chain.conf.d/ ~/.config/hypr/mic-laptop/rh-mic-laptop.conf
+systemctl --user enable --now filter-chain.service
+```
+
+- **Usarlo siempre:** `pactl set-default-source rh-mic-laptop`. También se elige en `pavucontrol` o en cada app.
+- **Probarlo:** `pw-record --target rh-mic-laptop /tmp/prueba.wav`, hablar, `Ctrl + C` y `pw-play /tmp/prueba.wav`.
+- **Quitarlo:** borrar el archivo de `filter-chain.conf.d/` y correr `systemctl --user disable --now filter-chain.service`.
+
 ## Problemas comunes
 
 **Un cambio no se aplica.** Correr `hyprctl reload && hyprctl configerrors`. Si no hay errores, revisar si hay un workflow activo: existe `~/.local/state/hyde/lua_state/workflows.lua`.

@@ -25,6 +25,7 @@ ver rofi-adaptativo 'cmp $r/rofi-adaptativo/rh-rofi-decay ~/.local/bin/rh-rofi-d
   cmp $r/rofi-adaptativo/rh-rofi-decay.timer ~/.config/systemd/user/rh-rofi-decay.timer &&
   systemctl --user is-active rh-rofi-decay.timer'
 ver pixel-opcional 'systemctl --user is-active hypr-pixel.service && systemctl --user is-active hypr-pixel-robot.service'
+ver mic-laptop 'cmp $r/mic-laptop/rh-mic-laptop.conf ~/.config/pipewire/filter-chain.conf.d/rh-mic-laptop.conf && systemctl --user is-active filter-chain.service'
 ver boton-logout 'cmp $r/hyde-scripts/uwsm ~/.config/hyde/scripts/uwsm && test -x ~/.config/hyde/scripts/uwsm'
 ver pantalla-de-bloqueo 'grep "LAYOUT_PATH=.*rh-sf-pro" $r/hyprlock.conf'
 ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && grep hypr/frases.txt ~/.config/fastfetch/config.jsonc'
@@ -33,6 +34,12 @@ ver terminal-logos-frases 'grep hypr/logos ~/.config/fastfetch/config.jsonc && g
 ## Cambios
 
 Lo más nuevo va arriba.
+
+### 2026-12-29 · `mic-laptop`: micrófono interno sin ruido
+
+- **Por qué:** en la HP 255 G9, el canal derecho del micrófono interno es solo ruido saturado (unos -14 dB en silencio, contra -50 dB del izquierdo).
+- **Qué hace:** crea un micrófono nuevo que toma solo el canal izquierdo. No cambia cuál es el predeterminado.
+- **Aplicar:** **solo en esa notebook.** "Micrófono interno de la notebook", en `DOCUMENTACION.md`. En otra PC, el `FALTA` se puede ignorar.
 
 ### 2026-12-29 · `pixel-opcional`: atajos para Pixel, el asistente de voz
 
